@@ -61,6 +61,13 @@ class OriginResolutions:
     def anchors(self):
         return self._anchors
 
+    def without_decision(self, key):
+        """The same index without the No-Acquisition decision on ``key`` (read-only what-if)."""
+        copy = object.__new__(OriginResolutions)
+        copy.acquisitions, copy._anchors = self.acquisitions, self._anchors
+        copy.decisions = {k: v for k, v in self.decisions.items() if k != key}
+        return copy
+
     def resolve(self, key):
         a = self.acquisitions.get(key)
         if a:
@@ -77,8 +84,12 @@ class OriginResolutions:
             out.origin_resolution = self.resolve((out.txid, out.vout))
 
 
-def lineage_summary(evidence, resolutions, *, include_origins=True):
-    """All counts deduplicate exact origins, never amounts or traversal paths."""
+def lineage_summary(evidence, resolutions, *, include_origins=True, foreign_anchors=frozenset()):
+    """All counts deduplicate exact origins, never amounts or traversal paths.
+
+    ``foreign_anchors``: No-Acquisition decisions on outputs that are not owned
+    (FIX-ORIGIN-1); their origin carries ``anchor_placement`` as a hint only.
+    """
     u = evidence.unresolved_origins
     # A conflicted anchor can retain exact metadata while its lineage evidence
     # needs review. Count its outpoint only once, in the unresolved partition.
@@ -96,7 +107,8 @@ def lineage_summary(evidence, resolutions, *, include_origins=True):
                         'UNRESOLVED' if any(d == 'ACQUISITION' for d, _ in issues) else 'NOT_ESTABLISHED',
                     ownership_review_status='UNRESOLVED' if ownership_open else 'SATISFIED_OR_NOT_REQUIRED',
                     review_reasons=[dict(dimension=d, reason=r) for d, r in issues],
-                    origin_resolution=resolution)
+                    origin_resolution=resolution,
+                    **({'anchor_placement': 'FOREIGN_OUTPUT'} if k in n and k in foreign_anchors else {}))
     return dict(acquisition_origin_count=len(a), acquisition_ids=sorted(evidence.acquisitions),
                 no_acquisition_origin_count=len(n), unresolved_origin_count=len(u),
                 review_status='UNRESOLVED' if coverage == 'UNRESOLVED' else 'REVIEWED',

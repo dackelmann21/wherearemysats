@@ -140,6 +140,13 @@ wams.example {
 - The database `lineage.db` contains your complete history (addresses, wallet names,
   labels, notes, amounts, derivation indexes; extended public keys are not stored).
   It is not encrypted.
+- **Address reserve.** For each wallet found by wallet discovery, the database also holds
+  a finite reserve of *future* addresses: the next *N* unused receive and change
+  addresses (default 20 per branch, at most 200, chosen in the discovery dialog), so that
+  "Recheck saved addresses" can see new activity without the extended key. Anyone with
+  the database or a backup can therefore see up to *N* future addresses per branch of
+  each discovered wallet, in addition to the used ones. They cannot derive any address
+  beyond the reserve: the extended public key is still not stored.
 - **Backups and VM snapshots contain all of this, including the RPC password.** Store
   them encrypted and never in Git, chat tools or issue trackers. See
   [INSTALL.md, Backup and restore](INSTALL.md#backup-and-restore).
@@ -152,7 +159,8 @@ wams.example {
   `ELECTRS_URL`, your own Electrs server. No telemetry, no update check, no external
   blockchain or price API.
 - No wallet RPC, no signing, no broadcasting.
-- No storage of seeds, private keys or extended public keys.
+- No storage of seeds, private keys or extended public keys (only the finite address
+  reserve described above).
 
 ## Container
 

@@ -453,6 +453,32 @@ async def build_exchange_exit_candidates(
     if not candidate_txids:
         return []
 
+    return await candidates_for_transactions(db, engine, list(candidate_txids), load_errors)
+
+
+async def candidates_for_transactions(
+    db: Any, engine: Any, txids: list[str],
+    load_errors: list[ExchangeExitCandidateLoadError] | None = None,
+) -> list[ExchangeExitCandidate]:
+    """Exit editor candidates for exactly these spending transactions.
+
+    Shared by the Acquisition entry (``build_exchange_exit_candidates``) and
+    the exit marks (FEAT-EXIT-1): every input of the transaction with class
+    and anchors from the evaluation behind ``exit_provenance_rows`` (FX-1),
+    every output with its custody status. A transaction that already has an
+    Exit or has no output outside own custody is no candidate. Unloadable
+    transactions are reported in ``load_errors`` (FIX-UI-6).
+    """
+    def _report_load_error(txid: str, exc: Exception) -> None:
+        if load_errors is None or any(e.txid == txid for e in load_errors):
+            return
+        load_errors.append(ExchangeExitCandidateLoadError(
+            txid=txid, reason=str(exc) or type(exc).__name__))
+
+    if not txids:
+        return []
+    owned_statuses = {OwnershipStatus.OWNED, OwnershipStatus.LIKELY_OWNED}
+    candidate_txids = dict.fromkeys(txids)
     # FX-1: the entry Acquisition only DISCOVERS the candidate transactions
     # above. Their sources are always every input of the exit transaction, with
     # class and anchors from the same provenance evaluation as

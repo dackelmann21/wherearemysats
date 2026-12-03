@@ -51,7 +51,16 @@ window.API = (function () {
     inventory: (signal) => request("/api/inventory", "GET", undefined, signal),
     inventoryRefresh: () => request("/api/inventory/refresh", "POST", {}),
     inventoryRefreshStatus: () => request("/api/inventory/refresh"),
+    addressReserve: () => request("/api/inventory/address-reserve"),
     inventoryCsv: (query) => csvDownload("/api/inventory/export.csv" + query),
+    // Exit marks (FEAT-EXIT-1).
+    exitMarks: () => request("/api/exit-marks"),
+    exitMarksSummary: () => request("/api/exit-marks/summary"),
+    markForExit: (outpoints) => request("/api/exit-marks", "POST", { outpoints: outpoints }),
+    unmarkForExit: (outpoints) => request("/api/exit-marks/unmark", "POST", { outpoints: outpoints }),
+    exitMarkSpending: (payload) => request("/api/exit-marks/spending", "POST", payload),
+    exitMarkConfirmations: () => request("/api/exit-marks/confirmations"),
+    exitMarkNoExit: (payload) => request("/api/exit-marks/no-exit", "POST", payload),
     provenance: (query, signal, saved, wallet) => request(saved ? '/api/reports/workspace?part=provenance&' + query.replace(/^\?/, '') + (wallet ? '&wallet=' + encodeURIComponent(wallet) : '') : '/api/provenance' + query, 'GET', undefined, signal),
     provenanceCsv: (query) => csvDownload('/api/provenance/export.csv' + query),
     provenanceAnchor: (txid, vout) => request('/api/provenance/anchors/' + encodeURIComponent(txid) + '/' + encodeURIComponent(vout)),
@@ -68,6 +77,9 @@ window.API = (function () {
     getTrace: (id) => request("/api/traces/" + encodeURIComponent(id)),
     deleteTrace: (id) => request("/api/traces/" + encodeURIComponent(id), "DELETE"),
     deleteAllTraces: () => request("/api/traces", "DELETE"),
+    // Re-run all traces (FIX-TRACE-1): start (202) and poll the run state.
+    rerunAllTraces: () => request("/api/traces/rerun-all", "POST", {}),
+    rerunAllTracesState: () => request("/api/traces/rerun-all"),
     selectOutputs: (id, txid, vouts) =>
       request("/api/traces/" + encodeURIComponent(id) + "/select", "POST", { txid: txid, vouts: vouts }),
     classify: (id, txid, vout, payload) =>
@@ -181,6 +193,8 @@ window.API = (function () {
     outpointProvenance: (txid, vout) => request('/api/outpoints/' + encodeURIComponent(txid) + '/' + encodeURIComponent(vout) + '/acquisition-provenance'),
     originDetail: (txid, vout) => request('/api/provenance/origins/' + encodeURIComponent(txid) + '/' + encodeURIComponent(vout)),
     resolveOrigin: (txid, vout, comment) => request('/api/provenance/origins/' + encodeURIComponent(txid) + '/' + encodeURIComponent(vout) + '/resolution', 'PUT', { type: 'NO_ACQUISITION', comment: comment }),
+    entryResolution: (txid, vout, payload) => request('/api/provenance/origins/' + encodeURIComponent(txid) + '/' + encodeURIComponent(vout) + '/entry-resolution', 'POST', payload),
+    anchorPlacement: () => request('/api/provenance/anchor-placement'),
     removeOriginResolution: (txid, vout) => request('/api/provenance/origins/' + encodeURIComponent(txid) + '/' + encodeURIComponent(vout) + '/resolution', 'DELETE'),
     exportAcquisitions: () => csvDownload('/api/acquisitions/export.csv'),
     exportRecordedExits: (from, to) => csvDownload('/api/exchange-exits/export.csv?' +

@@ -5,6 +5,7 @@ Annotations additionally isolate Bitcoin networks; wallet labels are attribution
 not principals. Classification is request-local and is never backfilled as truth.
 """
 import asyncio
+import json
 import time
 from dataclasses import replace
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ from backend.config import get_settings
 from backend.reporting.coverage import (DocumentationGraph, Evidence, _ancestry, documentation_context,
                                         CoverageUTXO, DocumentationCoverage, CoverageBucket,
                                         outside_current_wallets, wallet_observation_context)
+from backend.models.schemas import OutputInfo
 from backend.persistence.inventory import metadata as inventory_metadata
 from backend.reporting.context import ReportContext
 from backend.reporting.filters import matches
@@ -31,6 +33,11 @@ class InventoryUTXO(CoverageUTXO, LineageSummary):
     no_acquisition_anchor_outpoints: list[str]
     anchors: list[dict]
     documented_path_acquisition_ids: list[int]
+    # FEAT-EXIT-1: origin date per UTXO (see ``origin_dates``).
+    origin_anchors: list[dict] = []
+    origin_date_status: str = 'UNKNOWN'
+    origin_oldest_block_time: int | None = None
+    origin_newest_block_time: int | None = None
 
 
 class InventoryReport(DocumentationCoverage):
@@ -116,7 +123,7 @@ def anchor_record(key, saved):
                 created_at=row.get("created_at"), updated_at=row.get("updated_at"))
 
 
-def evidence_fields(evidence, saved, resolutions=None, *, include_details=True):
+def evidence_fields(evidence, saved, resolutions=None, *, include_details=True, foreign_anchors=frozenset()):
     return dict(provenance_class=evidence.provenance_class,
         acquisition_ids=sorted(evidence.acquisitions),
         no_acquisition_anchor_outpoints=[outpoint(k) for k in sorted(evidence.no_acquisition_anchors)],
@@ -124,8 +131,56 @@ def evidence_fields(evidence, saved, resolutions=None, *, include_details=True):
         lineage_complete=evidence.provenance_class != "UNRESOLVED",
         unresolved_reasons=sorted(evidence.review) or (
             ["No established self-custody origin."] if evidence.provenance_class == "UNRESOLVED" else []),
-        **({k: v for k, v in lineage_summary(evidence, resolutions, include_origins=include_details).items() if k != 'acquisition_ids'}
+        **({k: v for k, v in lineage_summary(evidence, resolutions, include_origins=include_details,
+                                             foreign_anchors=foreign_anchors).items() if k != 'acquisition_ids'}
            if resolutions is not None else {}))
+
+
+async def _block_times(db, txids):
+    result = {}
+    txids = sorted(txids)
+    for start in range(0, len(txids), 400):
+        chunk = txids[start:start + 400]
+        result.update({r["txid"]: r["block_time"] for r in await rows(db,
+            "SELECT txid, block_time FROM transactions WHERE txid IN (%s)" % ",".join("?" for _ in chunk),
+            tuple(chunk))})
+    return result
+
+
+async def origin_dates(db, positions):
+    """Origin date per current UTXO (FEAT-EXIT-1), added to each position.
+
+    The anchors are the established origins of the existing lineage
+    evaluation (``origins`` with review status REVIEWED); nothing is assigned
+    or weighted. Each carries the block time of its anchor output (on-chain),
+    and for an Acquisition the date the user entered. The span runs from the
+    oldest to the newest anchor block time; the sort key is the newest. A
+    UTXO of class UNRESOLVED, or with an anchor whose block time is not
+    cached, has the origin date UNKNOWN (always sorted last).
+    """
+    txids = {o["txid"] for p in positions for o in p.get("origins") or [] if o["review_status"] == "REVIEWED"}
+    times = await _block_times(db, txids) if txids else {}
+    for p in positions:
+        saved = {a["outpoint"]: a for a in p.get("anchors") or []}
+        anchors = []
+        for o in p.get("origins") or []:
+            if o["review_status"] != "REVIEWED":
+                continue
+            resolution = o.get("origin_resolution") or {}
+            acquisition = resolution.get("type") == "ACQUISITION"
+            anchors.append(dict(outpoint=o["outpoint"], txid=o["txid"], vout=o["vout"],
+                                anchor_type="ACQUISITION" if acquisition else "NO_ACQUISITION",
+                                block_time=times.get(o["txid"]),
+                                acquisition_id=resolution.get("acquisition_id") if acquisition else None,
+                                acquisition_date=resolution.get("date") if acquisition else None,
+                                anchor_source=None if acquisition else (saved.get(o["outpoint"]) or {}).get("source")))
+        anchors.sort(key=lambda a: (a["block_time"] is None, a["block_time"] or 0, a["outpoint"]))
+        known = [a["block_time"] for a in anchors]
+        dated = p.get("provenance_class") != "UNRESOLVED" and bool(anchors) and None not in known
+        p.update(origin_anchors=anchors, origin_date_status="KNOWN" if dated else "UNKNOWN",
+                 origin_oldest_block_time=min(known) if dated else None,
+                 origin_newest_block_time=max(known) if dated else None)
+    return positions
 
 
 async def positions(db, engine, coverage, *, provenance_class=None, position_state=None,
@@ -141,6 +196,7 @@ async def positions(db, engine, coverage, *, provenance_class=None, position_sta
                 graph, _ = await provenance_graph(db, engine, keys, settings,
                                                  time.monotonic() + settings.coverage_timeout, report=report)
             saved = {} if compact else await annotations(db, engine)
+            foreign = set() if compact else foreign_decisions(graph)
             result = []
             buckets = {c: dict(utxo_count=0, amount_sats=0) for c in CLASSES}
             for u in coverage.utxos:
@@ -156,7 +212,8 @@ async def positions(db, engine, coverage, *, provenance_class=None, position_sta
                                 unresolved_origins=e.unresolved_origins | {(u.txid, u.vout)},
                                 review_issues={**e.review_issues, (u.txid, u.vout): e.review_issues.get((u.txid, u.vout), set()) |
                                     {('EVIDENCE', 'Cached output value differs from current node evidence.')}})
-                fields = evidence_fields(e, saved, graph.origin_resolutions, include_details=not compact)
+                fields = evidence_fields(e, saved, graph.origin_resolutions, include_details=not compact,
+                                         foreign_anchors=foreign)
                 bucket = buckets[fields["provenance_class"]]
                 bucket["utxo_count"] += 1
                 bucket["amount_sats"] += u.amount_sats
@@ -183,6 +240,8 @@ async def positions(db, engine, coverage, *, provenance_class=None, position_sta
             if origin_type is not None or coverage_status is not None:
                 filters = {k: v for k, v in {'origin_type': origin_type, 'coverage': coverage_status}.items() if v is not None}
                 selected = [r for r in selected if matches(r, filters)]
+            if not compact:
+                await origin_dates(db, selected)
             if await revision(db) != before:
                 raise ReadBudgetExceeded("Evidence changed; retry.")
             return dict(api_version=1, classification_version=CLASSIFICATION_VERSION,
@@ -228,8 +287,194 @@ async def anchor_detail(db, engine, key):
                 currently_derived_anchor=key in e.no_acquisition_anchors)
 
 
+async def spending_txids(db, key):
+    """Cached transactions that spend ``key``: the saved spend, else a bounded cache lookup."""
+    candidates = {r['spending_txid'] for r in await rows(db,
+        'SELECT spending_txid FROM spends WHERE source_txid=? AND source_vout=?', key)}
+    found = set()
+    for txid in sorted(candidates):
+        raw = (await rows(db, 'SELECT raw_json FROM transactions WHERE txid=?', (txid,)))
+        if raw and key in input_keys(_parsed(raw[0]['raw_json'])):
+            found.add(txid)
+    if not found:
+        # Lineage reached ``key`` through a cached descendant; find it by its input reference.
+        for r in await rows(db, 'SELECT txid, raw_json FROM transactions WHERE instr(raw_json, ?) > 0',
+                            (key[0],), limit=1000):
+            if key in input_keys(_parsed(r['raw_json'])):
+                found.add(r['txid'])
+    return found
+
+
+def _parsed(raw):
+    try:
+        return json.loads(raw) if raw else None
+    except (TypeError, ValueError):
+        return None
+
+
+async def entry_placement(db, engine, key):
+    """Where the origin of a foreign output lies: its own receiving output (FIX-ORIGIN-1).
+
+    Read-only. The spending transaction's inputs are split into foreign inputs
+    (UNKNOWN or EXTERNAL, no Acquisition; ``foreign_inputs``) and inputs with
+    own origin (OWNED, or an Acquisition). Only the latter make a mixed entry
+    (``mixed_entry``): then the decision stays on the EXTERNAL input. Otherwise
+    the receiving output is unique when the transaction pays exactly one own
+    output and that output would be a pure entry once every foreign input is
+    EXTERNAL without a decision (evaluated in memory, nothing written).
+    Otherwise ``entry_outpoint`` is None and ``reason`` says why.
+
+    ``all_outputs_own`` (FIX-UI-12) is True when every output of the spending
+    transaction is known as OWNED: then it looks like a consolidation of own
+    coins, and the UI shows a hint before "Not mine". An output with any other
+    or unknown ownership makes it False. A hint only; no action depends on it.
+    """
+    settings = get_settings()
+    result = dict(outpoint=outpoint(key), txid=key[0], vout=key[1], ownership_status='UNKNOWN',
+                  spending_txid=None, mixed_entry=False, receiving_outputs=[], foreign_inputs=[],
+                  entry_outpoint=None, entry_txid=None, entry_vout=None, reason=None, all_outputs_own=False)
+    spenders = await spending_txids(db, key)
+    if len(spenders) != 1:
+        result['reason'] = ('The transaction spending this output is not in the local cache.' if not spenders else
+                            'Several cached transactions spend this output.')
+        return result
+    spender = spenders.pop()
+    raw = _parsed((await rows(db, 'SELECT raw_json FROM transactions WHERE txid=?', (spender,)))[0]['raw_json'])
+    inputs = sorted(set(input_keys(raw)))
+    result['spending_txid'] = spender
+    out_keys = {(spender, o['n']) for o in raw.get('vout') or [] if isinstance(o.get('n'), int)}
+    async with asyncio.timeout(settings.coverage_timeout):
+        graph, data = await provenance_graph(db, engine, {key} | set(inputs) | out_keys, settings,
+                                             time.monotonic() + settings.coverage_timeout)
+        own = data.outputs.get(key)
+        status = own.ownership_status if own else 'UNKNOWN'
+        result['ownership_status'] = status
+        receiving = sorted(k for k in out_keys if k in data.outputs and data.outputs[k].ownership_status == 'OWNED')
+        result['all_outputs_own'] = bool(out_keys) and len(receiving) == len(out_keys)
+        result['receiving_outputs'] = [dict(outpoint=outpoint(k), txid=k[0], vout=k[1],
+                                            amount_sats=data.outputs[k].value_sats) for k in receiving]
+        resolution = graph.origin_resolutions.resolve(key)
+        # Classify the further inputs: own origin (mixed entry), foreign, or needing its own review.
+        own_origin, foreign, unclear = [], [key], []
+        for k in inputs:
+            if k == key:
+                continue
+            info = data.outputs.get(k)
+            k_status = info.ownership_status if info else 'UNKNOWN'
+            if k_status == 'OWNED' or graph.origin_resolutions.resolve(k)['type'] == 'ACQUISITION':
+                own_origin.append(k)
+            elif k_status == 'CUSTODIAL_DEPOSIT' or k in graph.boundaries or k in graph.conflicts:
+                unclear.append(k)
+            else:
+                foreign.append(k)
+        result['mixed_entry'] = bool(own_origin)
+        result['foreign_inputs'] = [dict(outpoint=outpoint(k), txid=k[0], vout=k[1],
+                                         ownership_status=(data.outputs[k].ownership_status
+                                                           if k in data.outputs else 'UNKNOWN'),
+                                         has_decision=k in graph.origin_resolutions.decisions)
+                                    for k in sorted(foreign)]
+        if status == 'OWNED':
+            result['reason'] = 'This output is owned; its origin lies further back.'
+        elif status == 'CUSTODIAL_DEPOSIT' or key in graph.boundaries:
+            result['reason'] = 'This output is a custody boundary; use the custody workflow.'
+        elif key in graph.conflicts:
+            result['reason'] = 'This output has an unresolved ownership conflict.'
+        elif resolution['type'] == 'ACQUISITION':
+            result['reason'] = f"This output is linked to Acquisition #{resolution['acquisition_id']}."
+        elif key not in data.outpoints:
+            result['reason'] = 'This output is not in the local cache.'
+        elif not receiving:
+            result['reason'] = 'The spending transaction pays no own output.'
+        elif len(receiving) > 1:
+            result['reason'] = (f'The spending transaction pays {len(receiving)} own outputs. Mark this output '
+                                'as not mine, then review each receiving output.')
+        elif own_origin:
+            result['reason'] = ('The spending transaction also spends an own output or an output with an '
+                                'Acquisition. Mark this output as not mine; the decision then stays on this '
+                                'input so the other inputs keep their origins.')
+        elif unclear:
+            result['reason'] = ('A further input of the spending transaction is a custody boundary or has an '
+                                'ownership conflict. Mark this output as not mine, then review the receiving output.')
+        else:
+            entry = receiving[0]
+            # What-if: every foreign input EXTERNAL and without a decision, nothing written.
+            outputs = dict(data.outputs)
+            resolutions = graph.origin_resolutions
+            for k in foreign:
+                outputs[k] = (outputs.get(k) or OutputInfo(txid=k[0], vout=k[1], outpoint=outpoint(k))
+                              ).model_copy(update={'ownership_status': 'EXTERNAL'})
+                resolutions = resolutions.without_decision(k)
+            graph.self_custody_outputs = outputs
+            graph.origin_resolutions = resolutions
+            graph.memo.clear()
+            graph._truncated_memo.clear()
+            e = graph.evaluate(entry)
+            taken = graph.origin_resolutions.resolve(entry)
+            if taken['type'] == 'ACQUISITION':
+                result['reason'] = f"The receiving output already has Acquisition #{taken['acquisition_id']}."
+            elif taken['type'] == 'NO_ACQUISITION':
+                result['reason'] = 'The receiving output already has a No-Acquisition decision.'
+            elif (entry in graph.boundaries or entry in graph.conflicts or e.unresolved_origins != {entry}
+                  or e.acquisitions or e.no_acquisition_anchors):
+                result['reason'] = 'The receiving output has further evidence to review.'
+            else:
+                result.update(entry_outpoint=outpoint(entry), entry_txid=entry[0], entry_vout=entry[1])
+    return result
+
+
+def foreign_decisions(graph):
+    """Decisions on outputs that are not owned, except the mixed-entry exception (FIX-ORIGIN-1).
+
+    Read-only projection of an evaluated graph. The exception is an EXTERNAL
+    input of a cached transaction whose further inputs include an OWNED output
+    or an output with an Acquisition; all-foreign inputs (a batch payout) are
+    no exception.
+    """
+    outputs = graph.self_custody_outputs or {}
+    keys = {k for k in graph.origin_resolutions.decisions
+            if k not in outputs or outputs[k].ownership_status != 'OWNED'}
+    if not keys:
+        return set()
+    mixed = set()
+    for raw in graph.transactions.values():
+        inputs = set(input_keys(raw))
+        if any(k in outputs and outputs[k].ownership_status == 'OWNED' or k in graph.origin_resolutions.acquisitions
+               for k in inputs):
+            mixed.update(k for k in inputs if k in keys)
+    return {k for k in keys if not (k in mixed and k in outputs and outputs[k].ownership_status == 'EXTERNAL')}
+
+
+async def anchor_placement_check(db, engine):
+    """Read-only check in the style of ``allocation_check`` (FIX-ORIGIN-1).
+
+    Lists every stored No-Acquisition decision on an output that is not owned,
+    with its unique own receiving output when there is one. Nothing is moved.
+    """
+    decisions = sorted((r['txid'], r['vout']) for r in await rows(db,
+        'SELECT txid, vout FROM provenance_origin_resolutions ORDER BY txid, vout'))
+    data = await ReadData.load(db, engine, {k[0] for k in decisions}) if decisions else None
+    affected = []
+    for key in decisions:
+        out = data.outputs.get(key)
+        if out is not None and out.ownership_status == 'OWNED':
+            continue
+        placement = await entry_placement(db, engine, key)
+        if placement['ownership_status'] == 'EXTERNAL' and placement['mixed_entry']:
+            continue  # the permitted mixed-entry exception
+        affected.append({k: placement[k] for k in ('outpoint', 'txid', 'vout', 'ownership_status',
+                                                    'entry_outpoint', 'reason')})
+    return dict(affected=affected, count=len(affected),
+                movable_count=sum(a['entry_outpoint'] is not None for a in affected))
+
+
 async def origin_detail(db, engine, key):
-    """Origin actions target a frontier, not a multi-origin descendant."""
+    """Origin actions target a frontier, not a multi-origin descendant.
+
+    FIX-ORIGIN-1: a No-Acquisition decision is offered only on an own output.
+    A foreign output gets its ownership question and its receiving output
+    (``origin_placement``) instead; the only exception is an EXTERNAL input
+    of a transaction with further inputs (mixed entry).
+    """
     settings = get_settings()
     before = await revision(db)
     async with asyncio.timeout(settings.coverage_timeout):
@@ -239,9 +484,25 @@ async def origin_detail(db, engine, key):
         e = graph.evaluate(key)
         if await revision(db) != before:
             raise ReadBudgetExceeded('Evidence changed; retry.')
+        own = data.outputs.get(key)
+        status = own.ownership_status if own else 'UNKNOWN'
+        frontier = (key in data.outputs and key not in graph.boundaries
+                    and key not in graph.conflicts and resolution['type'] != 'ACQUISITION'
+                    and (resolution['type'] == 'NO_ACQUISITION' or e.entry_frontier or
+                         (e.unresolved_origins == {key} and not e.acquisitions and not e.no_acquisition_anchors)))
+        placement = None
+        if status != 'OWNED' and frontier:
+            placement = await entry_placement(db, engine, key)
+            if await revision(db) != before:
+                raise ReadBudgetExceeded('Evidence changed; retry.')
+        mixed_exception = status == 'EXTERNAL' and placement is not None and placement['mixed_entry']
         return dict(txid=key[0], vout=key[1], outpoint=outpoint(key), origin_resolution=resolution,
-                    can_resolve_no_acquisition=(key in data.outputs and key not in graph.boundaries
-                        and key not in graph.conflicts and resolution['type'] != 'ACQUISITION'
-                        and (resolution['type'] == 'NO_ACQUISITION' or e.entry_frontier or
-                             (e.unresolved_origins == {key} and not e.acquisitions and not e.no_acquisition_anchors))),
-                    **evidence_fields(e, await annotations(db, engine), graph.origin_resolutions))
+                    ownership_status=status,
+                    can_resolve_no_acquisition=frontier and (status == 'OWNED' or mixed_exception),
+                    ownership_question=placement is not None and status not in ('EXTERNAL', 'OWNED')
+                        and resolution['type'] != 'NO_ACQUISITION',
+                    anchor_on_foreign_output=placement is not None and resolution['type'] == 'NO_ACQUISITION'
+                        and not mixed_exception,
+                    origin_placement=placement,
+                    **evidence_fields(e, await annotations(db, engine), graph.origin_resolutions,
+                                      foreign_anchors=foreign_decisions(graph)))

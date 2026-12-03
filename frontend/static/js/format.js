@@ -247,6 +247,57 @@ window.Fmt = (function () {
     if (norm === "") return "";
     return norm.replace(".", ",");
   }
+  // FIX-UI-10: shortened TXID:VOUT for tables (first 10 and last 4 hex digits, then ":vout"); the full
+  // value belongs in the title and in the copy button.
+  function shortOutpoint(outpoint) {
+    var s = outpoint == null ? "" : String(outpoint);
+    var i = s.lastIndexOf(":");
+    if (i < 0) return shortTxid(s, 10);
+    return shortTxid(s.slice(0, i), 10) + s.slice(i);
+  }
+  // Copy button for a full value (outpoint, address, TXID). The click is wired
+  // by bindCopy(container); the value is copied unchanged.
+  function copyBtn(value, what) {
+    return value ? ' <button type="button" class="copy-btn" data-copy="' + esc(value) + '" title="Copy ' + what + '" aria-label="Copy ' + what + '">⧉</button>' : "";
+  }
+  // WAMS usually runs on plain HTTP via a LAN address, where navigator.clipboard
+  // is unavailable (no secure context): fall back to execCommand('copy') on a
+  // temporary field. done(ok) reports the result.
+  function copyText(text, done) {
+    function fallback() {
+      var ok = false, buffer = null;
+      try {
+        buffer = document.createElement("textarea");
+        buffer.value = text;
+        buffer.setAttribute("readonly", "");
+        buffer.setAttribute("aria-hidden", "true");
+        buffer.setAttribute("tabindex", "-1");
+        buffer.style.position = "fixed"; buffer.style.opacity = "0";
+        document.body.appendChild(buffer);
+        buffer.select();
+        ok = document.execCommand("copy") === true;
+      } catch (e) { ok = false; }
+      if (buffer && buffer.parentNode) buffer.parentNode.removeChild(buffer);
+      if (done) done(ok);
+    }
+    var clipboard = typeof navigator !== "undefined" && navigator.clipboard;
+    if (typeof window !== "undefined" && window.isSecureContext && clipboard && clipboard.writeText) {
+      clipboard.writeText(text).then(function () { if (done) done(true); }, fallback);
+    } else fallback();
+  }
+  function bindCopy(container) {
+    container.querySelectorAll("[data-copy]").forEach(function (el) {
+      el.addEventListener("click", function (ev) {
+        if (ev) { ev.stopPropagation(); if (ev.preventDefault) ev.preventDefault(); }
+        var title = el.getAttribute("title");
+        copyText(el.dataset.copy, function (ok) {
+          el.textContent = ok ? "✓" : "⧉";
+          el.setAttribute("title", ok ? "Copied" : "Copy failed – select the value in the tooltip manually");
+          setTimeout(function () { el.textContent = "⧉"; el.setAttribute("title", title); }, 1500);
+        });
+      });
+    });
+  }
   function acquisitionBadge(state) {
     var descriptions = {
       ANCHORED: "All known relevant ancestry reaches documented Acquisition anchors; user assertions are not blockchain proof of acquisition or ownership.",
@@ -268,5 +319,6 @@ window.Fmt = (function () {
     normalizeFeePercent: normalizeFeePercent,
     deMoney: deMoney, de: de,
     acquisitionBadge: acquisitionBadge,
+    shortOutpoint: shortOutpoint, copyBtn: copyBtn, copyText: copyText, bindCopy: bindCopy,
   };
 })();

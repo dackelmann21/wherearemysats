@@ -26,6 +26,12 @@ class ResolutionPut(BaseModel):
     comment: StrictStr | None = Field(default=None, max_length=4000)
 
 
+class EntryResolutionPost(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    comment: StrictStr | None = Field(default=None, max_length=4000)
+    source: StrictStr | None = Field(default=None, max_length=200)
+
+
 def key_for(txid, vout):
     try:
         txid = canonical_txid(txid)
@@ -94,6 +100,99 @@ def create_provenance_router(context, coverage_endpoint, check_sensitive):
                 await conn.rollback()
         from backend.reporting.origin_resolution import OriginResolutions
         return reply((await OriginResolutions.load(db)).resolve(key))
+
+    @router.get('/anchor-placement')
+    async def anchor_placement():
+        """FIX-ORIGIN-1: read-only list of No-Acquisition decisions on foreign outputs."""
+        try:
+            return reply(await model.anchor_placement_check(*context()))
+        except (ReadBudgetExceeded, TimeoutError) as exc:
+            return unavailable('Anchor placement check unavailable', exc)
+
+    @router.post('/origins/{txid}/{vout}/entry-resolution')
+    async def entry_resolution(txid: str, vout: int, request: Request):
+        """FIX-ORIGIN-1: "Not mine → No acquisition at the receiving output", and
+        "Move to entry output" for a decision already stored on the foreign output.
+
+        One transaction: the foreign output and every further foreign input of the
+        spending transaction (a batch payout) become EXTERNAL (USER, the existing
+        manual classification) and the decision, with comment and source, lies on
+        the unique own receiving output. Decisions already stored on those inputs
+        move with it (oldest date, comments joined). Without a unique receiving output: 409,
+        nothing written. A comment or source sent replaces the moved one.
+        """
+        key = key_for(txid, vout)
+        try:
+            payload = await body(request, EntryResolutionPost, max_bytes=65536)
+            check_sensitive(payload.comment, 'comment')
+            check_sensitive(payload.source, 'source')
+        except ApiError:
+            return reply({'detail': 'Invalid same-origin entry resolution request (comment ≤4000, source ≤200 characters).'}, 400)
+        except HTTPException as exc:
+            return reply({'detail': exc.detail}, exc.status_code)
+        db, engine = context()
+        network = model.network_scope(engine)
+        isolated = Database(db.path)
+        async with aiosqlite.connect(db.path) as conn:
+            conn.row_factory = aiosqlite.Row
+            isolated.db = conn
+            await conn.execute('PRAGMA busy_timeout=5000')
+            try:
+                await conn.execute('BEGIN IMMEDIATE')
+                placement = await model.entry_placement(isolated, engine, key)
+                if placement['entry_outpoint'] is None:
+                    return reply({'detail': placement['reason'] + ' Nothing was changed.', 'placement': placement}, 409)
+                entry = (placement['entry_txid'], placement['entry_vout'])
+                # Every foreign input of the spending transaction (a batch payout has several).
+                foreign = [(f['txid'], f['vout']) for f in placement['foreign_inputs']]
+                old, old_note = [], []
+                for k in [key] + [f for f in foreign if f != key]:
+                    old += await model.rows(isolated, 'SELECT * FROM provenance_origin_resolutions '
+                                            'WHERE txid=? AND vout=?', k)
+                    old_note += await model.rows(isolated, 'SELECT * FROM no_acquisition_annotations '
+                                                 'WHERE network=? AND txid=? AND vout=?', (network, *k))
+                old.sort(key=lambda r: r['created_at'] or '')  # merged comments, oldest first
+                given = payload.model_fields_set
+                comments = list(dict.fromkeys(r['comment'].strip() for r in old if r['comment'] and r['comment'].strip()))
+                comment = payload.comment if 'comment' in given else ('\n\n'.join(comments) or None)
+                source = payload.source if 'source' in given else next(
+                    (r['source'] for r in old_note if r['source']), None)
+                notes = list(dict.fromkeys(r['note'].strip() for r in old_note if r['note'] and r['note'].strip()))
+                note = '\n\n'.join(notes) or None
+                source = source if source and source.strip() else None
+                created = min((r['created_at'] for r in old if r['created_at']), default=None)
+                for k in foreign:
+                    await isolated.set_ownership(*k, 'EXTERNAL', 'USER', commit=False)
+                    await conn.execute('DELETE FROM provenance_origin_resolutions WHERE txid=? AND vout=?', k)
+                    await conn.execute('DELETE FROM no_acquisition_annotations WHERE network=? AND txid=? AND vout=?',
+                                       (network, *k))
+                await conn.execute('''INSERT INTO provenance_origin_resolutions(txid,vout,resolution_type,comment,created_at)
+                    VALUES(?,?,'NO_ACQUISITION',?,COALESCE(?,strftime('%Y-%m-%dT%H:%M:%fZ','now')))''',
+                    (*entry, comment, created))
+                if source is not None or note is not None:
+                    await conn.execute('''INSERT INTO no_acquisition_annotations(network,txid,vout,source,note)
+                        VALUES(?,?,?,?,?)''', (network, *entry, source, note))
+                # The address confirmation still outranks a manual EXTERNAL (FIX-OWN-1).
+                facts = await model.ReadData.load(isolated, engine, {k[0] for k in foreign})
+                kept = [k for k in foreign if getattr(facts.outputs.get(k), 'ownership_status', None) != 'EXTERNAL']
+                if kept:
+                    return reply({'detail': f'{model.outpoint(kept[0])} stays owned through an address confirmation. '
+                                            'Nothing was changed.'}, 409)
+                after = await model.origin_detail(isolated, engine, entry)
+                if f'{entry[0]}:{entry[1]}' not in after['no_acquisition_anchor_outpoints']:
+                    return reply({'detail': 'The receiving output is not a resolvable origin. Nothing was changed.'}, 409)
+                await conn.commit()
+            except aiosqlite.IntegrityError:
+                return reply({'detail': 'Origin resolution conflicts with an Acquisition. Nothing was changed.'}, 409)
+            except (ReadBudgetExceeded, TimeoutError, aiosqlite.OperationalError):
+                return reply({'detail': 'Origin resolution unavailable; retry.'}, 503)
+            finally:
+                await conn.rollback()
+        from backend.reporting.origin_resolution import OriginResolutions
+        return reply(dict(origin_outpoint=model.outpoint(key), entry_outpoint=model.outpoint(entry),
+                          moved=bool(old), ownership_status='EXTERNAL',
+                          external_outpoints=[model.outpoint(k) for k in foreign],
+                          origin_resolution=(await OriginResolutions.load(db)).resolve(entry)))
 
     @router.get("")
     @router.get("/export.csv")

@@ -5,7 +5,6 @@ report structure yields byte-identical markup. Every user-controlled string
 passes ``esc`` (HTML/SVG escaping, control and format characters removed).
 """
 import html
-import math
 import re
 import unicodedata
 from datetime import datetime, timezone
@@ -16,7 +15,23 @@ BASIS_LABEL = {
     'USER_CONFIRMATION': 'User confirmation', 'NOT_ESTABLISHED': 'Not established',
 }
 BASIS_SHORT = {'WALLET_DERIVATION': 'derivation', 'ADDRESS_IMPORT': 'import',
-               'USER_CONFIRMATION': 'confirmed', 'NOT_ESTABLISHED': 'not established'}
+               'USER_CONFIRMATION': 'confirmed', 'NOT_ESTABLISHED': 'none recorded'}
+
+
+def basis_line(role, basis):
+    """One graph label line: anchor type and custody basis kept apart (FIX-ORIGIN-1).
+
+    "basis: …" names the self-custody evidence of the output, never a review
+    status. An anchor can lack own-custody evidence (an Acquisition recorded on
+    an output that is not owned, a No-Acquisition decision on a foreign output
+    before it is moved, or the mixed-entry exception); it then reads "basis:
+    none recorded", not "not established".
+    """
+    short = BASIS_SHORT.get(basis, '')
+    parts = [role] if role else []
+    if short:
+        parts.append('basis: ' + short)
+    return ' · '.join(parts)
 CLASS_LABEL = {'ACQUISITION': 'ACQUISITION', 'NO_ACQUISITION': 'No acquisition (verified)',
                'MIXED': 'MIXED', 'UNRESOLVED': 'UNRESOLVED'}
 CLASS_COLOR = {'ACQUISITION': '#1f5fa8', 'NO_ACQUISITION': '#8a5a00', 'MIXED': '#5b3a8f', 'UNRESOLVED': '#b3261e'}
@@ -111,25 +126,47 @@ def svg_open(width, height_, label):
 # Overview timeline
 # ---------------------------------------------------------------------------
 
-def month_ticks(start, end):
-    """First-of-month UTC epochs within [start, end], then thinned to fit."""
-    cursor = datetime.fromtimestamp(start, timezone.utc).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    ticks = []
-    while cursor.timestamp() <= end:
-        if cursor.timestamp() >= start:
-            ticks.append((cursor.timestamp(), cursor.strftime('%Y-%m')))
-        cursor = cursor.replace(year=cursor.year + (cursor.month == 12), month=cursor.month % 12 + 1)
-    return ticks
+def month_start(year, month):
+    year, month = year + (month - 1) // 12, (month - 1) % 12 + 1
+    return datetime(year, month, 1, tzinfo=timezone.utc)
 
 
-def year_ticks(start, end):
-    first, last = datetime.fromtimestamp(start, timezone.utc).year, datetime.fromtimestamp(end, timezone.utc).year
-    ticks = []
-    for year in range(first, last + 2):
-        stamp = datetime(year, 1, 1, tzinfo=timezone.utc).timestamp()
-        if start <= stamp <= end:
-            ticks.append((stamp, str(year)))
-    return ticks
+def axis_range(first, last):
+    """Axis range around the events (FIX-UI-12): a margin, then rounded out to whole months.
+
+    The range starts at the first day of the month that holds the margin before the earliest
+    event and ends at the first day of the month after the latest event plus margin. The margin
+    is two days, so an event on the first or last day of a month does not sit on the range edge.
+    """
+    pad = 2 * 86_400
+    low = datetime.fromtimestamp(first - pad, timezone.utc)
+    high = datetime.fromtimestamp(last + pad, timezone.utc)
+    return month_start(low.year, low.month), month_start(high.year, high.month + 1)
+
+
+def month_ticks(start, end, usable_px, events=(), min_label_px=52):
+    """One tick per month in [start, end); labels thinned to 1, 3, 6, 12 or more months.
+
+    Returns (epoch, label or None). The months of the earliest and the latest event (``events``)
+    always keep their label, then the first and last month of the range where there is room;
+    a thinned label too close to a kept one is dropped instead.
+    """
+    months = []
+    cursor = start
+    while cursor < end:
+        months.append(cursor)
+        cursor = month_start(cursor.year, cursor.month + 1)
+    span = end.timestamp() - start.timestamp()
+    px = lambda m: (m.timestamp() - start.timestamp()) / span * usable_px
+    step = next((k for k in (1, 3, 6, 12, 24, 60, 120) if usable_px * k / len(months) >= min_label_px), 240)
+    index_of = lambda t: max(i for i, m in enumerate(months) if m.timestamp() <= t)
+    must = sorted({index_of(t) for t in (min(events), max(events))}) if events else [0]
+    labelled = set(must[:1])
+    free = lambda i: all(abs(px(months[i]) - px(months[j])) >= min_label_px for j in labelled)
+    for i in must[1:] + [0, len(months) - 1] + [i for i, m in enumerate(months) if (m.year * 12 + m.month - 1) % step == 0]:
+        if i not in labelled and free(i):
+            labelled.add(i)
+    return [(m.timestamp(), m.strftime('%Y-%m') if i in labelled else None) for i, m in enumerate(months)]
 
 
 def timeline_points(report):
@@ -173,18 +210,13 @@ def timeline_svg(report):
     anchor_groups = group_points(anchors, many, 'type')
     exit_groups = group_points(exits, many, 'cls')
     times = [g['time'] for g in anchor_groups + exit_groups]
-    start, end = min(times), max(times)
-    if end - start < 86_400 * 30:
-        start, end = start - 86_400 * 15, end + 86_400 * 15
-    pad = (end - start) * 0.03
-    start, end = start - pad, end + pad
+    first_month, after_last = axis_range(min(times), max(times))
+    start, end = first_month.timestamp(), after_last.timestamp()
     width, left, right = 900, 70, 30
     scale = (width - left - right) / (end - start)
     xof = lambda t: left + (t - start) * scale
-    months = (end - start) / (86_400 * 30.44)
-    ticks = month_ticks(start, end) if months <= 24 else year_ticks(start, end)
-    per_tick = (width - left - right) / max(1, len(ticks))
-    thin = max(1, math.ceil(52 / per_tick))
+    ticks = month_ticks(first_month, after_last, width - left - right, events=times)
+    per_month = (width - left - right) / len(ticks)
     # FIX-UI-6: anchors sit in at most two rows (not four), Exits keep four lanes.
     top_base, bottom_base, anchor_lanes, exit_lanes, lane_gap = 62, 212, 2, 4, 17
     axis_y, legend_y = 292, 322
@@ -194,11 +226,13 @@ def timeline_svg(report):
     out.append(f'<text x="8" y="{top_base - 20}" font-size="10" class="muted">Origin anchors</text>')
     out.append(f'<text x="8" y="{bottom_base - 20}" font-size="10" class="muted">Exits</text>')
     out.append(f'<line x1="{left}" y1="{axis_y}" x2="{width - right}" y2="{axis_y}" stroke="#333" stroke-width="1"/>')
-    for index, (stamp, label) in enumerate(ticks):
+    for stamp, label in ticks:
         x = xof(stamp)
-        out.append(f'<line x1="{x:.1f}" y1="{axis_y}" x2="{x:.1f}" y2="{axis_y + 5}" stroke="#333"/>')
-        out.append(f'<line x1="{x:.1f}" y1="40" x2="{x:.1f}" y2="{axis_y}" stroke="#ddd" stroke-width="0.6"/>')
-        if index % thin == 0:
+        if label is None and per_month < 4:
+            continue  # very long ranges: unlabelled months get no mark of their own
+        out.append(f'<line x1="{x:.1f}" y1="{axis_y}" x2="{x:.1f}" y2="{axis_y + (5 if label else 3)}" stroke="#333"/>')
+        if label is not None:
+            out.append(f'<line x1="{x:.1f}" y1="40" x2="{x:.1f}" y2="{axis_y}" stroke="#ddd" stroke-width="0.6"/>')
             out.append(f'<text x="{x:.1f}" y="{axis_y + 17}" font-size="9" text-anchor="middle">{esc(label)}</text>')
     position = {}
     for groups, base, lanes in ((anchor_groups, top_base, anchor_lanes),
@@ -367,25 +401,84 @@ ARROW_DEFS = ('<defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" mark
               'orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#333"/></marker></defs>')
 
 
-def edge_markup(edges, edges_all, xof, yof, narrow, label_t=0.5):
-    """Edges with tx labels at parameter ``label_t`` of the curve (0.5 = midpoint)."""
-    out = []
-    t = label_t
+# Label boxes are estimated from the character count (Arial/Consolas glyphs stay below these
+# widths per em), so edge labels can be placed clear of node labels without a font engine.
+CHAR_WIDTH = {True: 0.62, False: 0.6}  # mono, proportional
+
+
+def text_box(x, baseline, text, size, mono=False):
+    half = len(text) * size * CHAR_WIDTH[mono] / 2 + 1
+    return (x - half, baseline - size * 0.9, x + half, baseline + size * 0.3)
+
+
+def overlap_area(a, b):
+    return max(0.0, min(a[2], b[2]) - max(a[0], b[0])) * max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+
+
+def node_markup(x, y, lines, size, mono_first=True):
+    """Label lines below a node and their estimated boxes (obstacles for the edge labels)."""
+    out, boxes = [], [(x - 11, y - 11, x + 11, y + 11)]  # the node shape itself
+    for i, text in enumerate(lines):
+        mono = i == 0 and mono_first
+        css = ' class="mono"' if mono else ''
+        out.append(f'<text x="{x:.1f}" y="{y + 22 + i * 11:.1f}" font-size="{size}" text-anchor="middle"{css}>{esc(text)}</text>')
+        boxes.append(text_box(x, y + 22 + i * 11, text, size, mono))
+    return out, boxes
+
+
+def label_candidates(label_t):
+    """Curve parameters to try, nearest to the preferred one first (FIX-UI-12)."""
+    ts = [label_t]
+    for step in (0.1, 0.2, 0.3, 0.4, 0.5, 0.6):
+        ts += [t for t in (label_t - step, label_t + step) if 0.1 <= t <= 0.9]
+    return ts
+
+
+def edge_markup(edges, edges_all, xof, yof, narrow, label_t=0.5, obstacles=(), width=900):
+    """Edges with tx labels near parameter ``label_t`` of the curve (0.5 = midpoint).
+
+    FIX-UI-12: a label is not drawn over a node label, a node or another edge label. The
+    preferred spot (above the line at ``label_t``) is kept when it is free; otherwise the label
+    moves along the curve or to the other side of the line. Only positions change, never text.
+    """
+    out, placed = [], []
+    blocked = list(obstacles)
     for (s, d) in sorted(edges, key=str):
         x1, y1, x2, y2 = xof(s) + 9, yof(s), xof(d) - 9, yof(d)
         mid = (x1 + x2) / 2
-        tx = (1 - t) ** 3 * x1 + t ** 3 * x2 + (3 * (1 - t) ** 2 * t + 3 * (1 - t) * t ** 2) * mid
-        ty = ((1 - t) ** 3 + 3 * (1 - t) ** 2 * t) * y1 + (3 * (1 - t) * t ** 2 + t ** 3) * y2
         out.append(f'<path d="M{x1:.1f},{y1:.1f} C{mid:.1f},{y1:.1f} {mid:.1f},{y2:.1f} {x2:.1f},{y2:.1f}" '
                    f'fill="none" stroke="#333" stroke-width="1.2" marker-end="url(#arrow)"/>')
         info = edges_all.get((s, d))
+        lines = []
         if info and not narrow:
-            out.append(f'<text x="{tx:.1f}" y="{ty - 5:.1f}" font-size="8" text-anchor="middle" '
-                       f'class="mono muted">tx {esc(short_tx(info["spending_txid"], 6, 4))}</text>')
+            lines.append((f'tx {short_tx(info["spending_txid"], 6, 4)}', ' class="mono muted"', True))
         if info and info.get('other_inputs'):
-            out.append(f'<text x="{tx:.1f}" y="{ty + 9:.1f}" font-size="8" text-anchor="middle" '
-                       f'class="muted">+{info["other_inputs"]} more input{"s" if info["other_inputs"] != 1 else ""}</text>')
-    return out
+            lines.append((f'+{info["other_inputs"]} more input{"s" if info["other_inputs"] != 1 else ""}',
+                          ' class="muted"', False))
+        if not lines:
+            continue
+        best = None
+        for t in label_candidates(label_t):
+            tx = (1 - t) ** 3 * x1 + t ** 3 * x2 + (3 * (1 - t) ** 2 * t + 3 * (1 - t) * t ** 2) * mid
+            ty = ((1 - t) ** 3 + 3 * (1 - t) ** 2 * t) * y1 + (3 * (1 - t) * t ** 2 + t ** 3) * y2
+            # The first line sits above the curve and a second one below it (as before);
+            # alternatively both lines go below or above the curve.
+            for first in (-5, 11, -19):
+                baselines = [ty + first + 14 * i for i in range(len(lines))]
+                boxes = [text_box(tx, b, text, 8, mono) for (text, _, mono), b in zip(lines, baselines)]
+                cost = sum(overlap_area(a, o) for a in boxes for o in blocked)
+                cost += sum(max(0.0, 2 - a[0]) + max(0.0, a[2] - width + 2) for a in boxes) * 100
+                if best is None or cost < best[0]:
+                    best = (cost, tx, baselines, boxes)
+                if cost == 0:
+                    break
+            if best[0] == 0:
+                break
+        _, tx, baselines, boxes = best
+        blocked += boxes
+        for (text, css, _), b in zip(lines, baselines):
+            placed.append(f'<text x="{tx:.1f}" y="{b:.1f}" font-size="8" text-anchor="middle"{css}>{esc(text)}</text>')
+    return out + placed
 
 
 def chain_svg(exit_entry):
@@ -401,31 +494,34 @@ def chain_svg(exit_entry):
     narrow = step < 90
     out = [svg_open(width, height_, 'Chain graph from origin anchors (left) to the Exit output (right)')]
     out.append(ARROW_DEFS)
-    out += edge_markup(edges, edges_all, xof, yof, narrow)
+    node_out, obstacles = [], []
     for n in sorted(nodes, key=str):
         x, y = xof(n), yof(n)
         if n in folded:
-            out.append(shape('square', x, y, '#555', r=5, hollow=True, dashed=True))
-            out.append(f'<text x="{x:.1f}" y="{y + 24:.1f}" font-size="9" text-anchor="middle">… {folded[n]} Hops …</text>')
+            node_out.append(shape('square', x, y, '#555', r=5, hollow=True, dashed=True))
+            text = f'… {folded[n]} Hops …'
+            node_out.append(f'<text x="{x:.1f}" y="{y + 24:.1f}" font-size="9" text-anchor="middle">{text}</text>')
+            obstacles += [(x - 11, y - 11, x + 11, y + 11), text_box(x, y + 24, text, 9)]
             continue
         facts = exit_entry['nodes'][n]
         if n == exit_key:
-            out.append(shape('square', x, y, CLASS_COLOR[exit_entry['report_class']], r=7))
+            node_out.append(shape('square', x, y, CLASS_COLOR[exit_entry['report_class']], r=7))
             lines = [short(n), sats(facts['amount_sats']), when(facts['block_time'])[:10], 'Exit output']
         else:
             if n in anchor_type:
-                out.append(shape(ANCHOR_SHAPE[anchor_type[n]], x, y, ANCHOR_COLOR[anchor_type[n]], r=7))
+                node_out.append(shape(ANCHOR_SHAPE[anchor_type[n]], x, y, ANCHOR_COLOR[anchor_type[n]], r=7))
                 role = 'Acquisition anchor' if anchor_type[n] == 'ACQUISITION' else 'No-acq. anchor'
             else:
-                out.append(shape('circle', x, y, '#333', r=5, hollow=True))
+                node_out.append(shape('circle', x, y, '#333', r=5, hollow=True))
                 role = None
-            basis = BASIS_SHORT.get(facts.get('basis'), '')
+            line = basis_line(role, facts.get('basis'))
             lines = [short(n), sats(facts['amount_sats']), when(facts['block_time'])[:10]]
-            lines += [line for line in (role, basis) if line]
+            lines += [line] if line else []
         size = 8 if narrow else 9 if step < 120 else 10
-        for i, text in enumerate(lines):
-            css = ' class="mono"' if i == 0 else ''
-            out.append(f'<text x="{x:.1f}" y="{y + 22 + i * 11:.1f}" font-size="{size}" text-anchor="middle"{css}>{esc(text)}</text>')
+        markup, boxes = node_markup(x, y, lines, size)
+        node_out += markup; obstacles += boxes
+    out += edge_markup(edges, edges_all, xof, yof, narrow, obstacles=obstacles, width=width)
+    out += node_out
     legend_y = height_ - 22
     items = [('circle', ANCHOR_COLOR['ACQUISITION'], False, 'Acquisition anchor'),
              ('diamond', ANCHOR_COLOR['NO_ACQUISITION'], False, 'No-acquisition anchor'),
@@ -475,30 +571,31 @@ def grouped_chain_svg(exit_entry):
     narrow = step < 90
     out = [svg_open(width, height_, 'Chain graph: anchor groups (left) through the entry points to the Exit output (right)')]
     out.append(ARROW_DEFS)
-    out += edge_markup(edges, edges_all, xof, yof, narrow, label_t=0.25)
     size = 8 if narrow else 9 if step < 120 else 10
+    node_out, obstacles = [], []
     for n in sorted(nodes, key=str):
         x, y = xof(n), yof(n)
         if n in groups:
             kind = n[1]
-            out.append(shape(ANCHOR_SHAPE[kind], x, y, ANCHOR_COLOR[kind], r=9))
+            node_out.append(shape(ANCHOR_SHAPE[kind], x, y, ANCHOR_COLOR[kind], r=9))
             lines = group_label(kind, groups[n])
         elif n in folded:
-            out.append(shape('square', x, y, '#555', r=5, hollow=True, dashed=True))
+            node_out.append(shape('square', x, y, '#555', r=5, hollow=True, dashed=True))
             lines = [f'… {folded[n]} Hops …']
         else:
             facts_ = exit_entry['nodes'][n]
             if n == exit_entry['exit_key']:
-                out.append(shape('square', x, y, CLASS_COLOR[exit_entry['report_class']], r=7))
+                node_out.append(shape('square', x, y, CLASS_COLOR[exit_entry['report_class']], r=7))
                 lines = [short(n), sats(facts_['amount_sats']), when(facts_['block_time'])[:10], 'Exit output']
             else:
-                out.append(shape('circle', x, y, '#333', r=5, hollow=True))
-                basis = BASIS_SHORT.get(facts_.get('basis'), '')
+                node_out.append(shape('circle', x, y, '#333', r=5, hollow=True))
+                line = basis_line(None, facts_.get('basis'))
                 lines = [short(n), sats(facts_['amount_sats']), when(facts_['block_time'])[:10]]
-                lines += [basis] if basis else []
-        for i, text in enumerate(lines):
-            css = ' class="mono"' if i == 0 and n not in groups and n not in folded else ''
-            out.append(f'<text x="{x:.1f}" y="{y + 22 + i * 11:.1f}" font-size="{size}" text-anchor="middle"{css}>{esc(text)}</text>')
+                lines += [line] if line else []
+        markup, boxes = node_markup(x, y, lines, size, mono_first=n not in groups and n not in folded)
+        node_out += markup; obstacles += boxes
+    out += edge_markup(edges, edges_all, xof, yof, narrow, label_t=0.25, obstacles=obstacles, width=width)
+    out += node_out
     legend_y = height_ - 38
     items = [('circle', ANCHOR_COLOR['ACQUISITION'], 'Acquisition anchor group'),
              ('diamond', ANCHOR_COLOR['NO_ACQUISITION'], 'No-acquisition anchor group'),

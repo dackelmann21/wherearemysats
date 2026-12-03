@@ -33,10 +33,12 @@ from backend.persistence.migrations import origin_resolutions as _migration_v22
 from backend.persistence.migrations import unresolved_count as _migration_v23
 from backend.persistence.migrations import key_access as _migration_v24
 from backend.persistence.migrations import exit_txid_unique as _migration_v25
+from backend.persistence.migrations import address_reserve as _migration_v26
+from backend.persistence.migrations import exit_marks as _migration_v27
 
 logger = logging.getLogger("lineage.db")
 
-_SCHEMA_VERSION = 25
+_SCHEMA_VERSION = 27
 
 # Name of the forward-provenance trace an Acquisition create/re-anchor produces:
 #   f"Acquisition {acquisition_date} {origin_txid[:8]}:{origin_vout}"
@@ -900,6 +902,10 @@ class Database:
             await _migration_v24.migrate(self.db)
         if current < 25:
             await _migration_v25.migrate(self.db)
+        if current < 26:
+            await _migration_v26.migrate(self.db)
+        if current < 27:
+            await _migration_v27.migrate(self.db)
         # P2-N3-Rest: ensured on EVERY connect, not only on the 24 -> 25 bump,
         # so the index appears on the first start after legacy duplicates are
         # deleted (with duplicates the app starts without it and warns).
@@ -1376,6 +1382,12 @@ class Database:
 
         fields = {**base, **extras}
         current = await self.get_outpoint(o.get("txid"), o.get("vout"))
+        if (current is not None and current.get("spend_status") == "SPENT"
+                and fields["spend_status"] == "UNKNOWN"):
+            # UNKNOWN is "no spend information" (inventory snapshot/refresh
+            # only see a missing gettxout); never let it erase a known spend.
+            # UNSPENT (reorg) still applies (FIX-IMPORT-1).
+            fields["spend_status"] = "SPENT"
         if current is not None and all(current.get(k) == v for k, v in fields.items()):
             # B5-01: identical content is no write (and no commit), so a read
             # path re-caching known facts leaves the evidence revision alone.
@@ -1450,6 +1462,7 @@ class Database:
         classification_source: str = "USER",
         wallet_name: Optional[str] = None,
         confidence: Optional[float] = None,
+        commit: bool = True,
     ) -> None:
         await self.db.execute(
             """
@@ -1467,7 +1480,8 @@ class Database:
                 txid, vout, ownership_status, classification_source, wallet_name, confidence,
             ),
         )
-        await self.db.commit()
+        if commit:
+            await self.db.commit()
 
     async def get_ownership(
         self, txid: str, vout: int
@@ -2707,13 +2721,25 @@ class Database:
         Rolled back on any exception, including ``DiscoveryRegistryChanged``.
         """
         async with self.write_transaction() as writer:
+            new, existing_wallets = [], set()
             for item in found:
                 current = await writer.get_known_address(item["address"])
                 if (current.get("wallet_name") if current else None) != item.get("existing_wallet"):
                     raise DiscoveryRegistryChanged()
-            discovery = await writer.find_completed_wallet_discovery(
-                **{k: getattr(plan, k) for k in
-                   ("wallet_name", "label", "key_type", "script_type", "account_path", "network")})
+                if current is None:
+                    new.append(item)
+                else:
+                    existing_wallets.add(str(current.get("wallet_name") or ""))
+            # FIX-IMPORT-1 (owner decision 2026-11-26): the key is never stored,
+            # so a repeated import is recognised by its derived addresses only.
+            # Addresses already in the registry are discarded unchanged (no
+            # evidence, conflict, discovery or inventory rewrite); only new
+            # addresses are imported.
+            discovery = await writer._same_key_discovery(plan.wallet_name, found)
+            if discovery is None:
+                discovery = await writer.find_completed_wallet_discovery(
+                    **{k: getattr(plan, k) for k in
+                       ("wallet_name", "label", "key_type", "script_type", "account_path", "network")})
             if discovery is None:
                 discovery = await writer.create_wallet_discovery(
                     **{k: getattr(plan, k) for k in
@@ -2723,9 +2749,10 @@ class Database:
             did = discovery["id"]
             batch = await writer.create_known_address_batch(
                 name=f"discovery-{did}", wallet_name=plan.wallet_name,
-                source="XPUB_DISCOVERY", address_count=len(found), commit=False)
+                source="XPUB_DISCOVERY", address_count=len(new), commit=False)
             stats = await writer.commit_discovery_results(
-                did, plan.wallet_name, batch["id"], found, commit=False)
+                did, plan.wallet_name, batch["id"], new, commit=False)
+            stats["duplicates"] = len(found) - len(new)
             summary = {}
             for branch in (0, 1):
                 items = [m for m in found if m["branch_index"] == branch]
@@ -2741,14 +2768,95 @@ class Database:
             await writer.db.execute(
                 "UPDATE known_address_batches SET imported_count=?, duplicate_count=? WHERE id=?",
                 (stats["imported"], stats["duplicates"], batch["id"]))
-            if "inventory" in meta:
-                from backend.persistence.inventory import store_snapshot
-                await store_snapshot(writer, [m["address"] for m in found], meta["inventory"])
+            if "inventory" in meta and new:
+                from backend.persistence.inventory import snapshot_for, store_snapshot
+                addresses = {m["address"] for m in new}
+                await store_snapshot(writer, sorted(addresses), snapshot_for(meta["inventory"], addresses))
+            if meta.get("reserve"):
+                await writer._fill_address_reserve(
+                    did, plan.wallet_name, found, meta["reserve"],
+                    meta.get("inventory", {}).get("observed_at"))
             await writer.db.execute(
                 "INSERT OR REPLACE INTO wallet_inventory_policy(discovery_id, policy_json) VALUES (?, ?)",
-                (did, json.dumps({**{k: v for k, v in meta.items() if k != "inventory"},
+                (did, json.dumps({**{k: v for k, v in meta.items() if k not in ("inventory", "reserve")},
                                  "scanned_at": meta.get("inventory", {}).get("observed_at")})))
-            return {"discovery_id": did, **stats, **summary, "status": "COMPLETED", "committed": True}
+            return {"discovery_id": did, **stats, **summary, "status": "COMPLETED", "committed": True,
+                    "existing_wallets": sorted(existing_wallets)}
+
+    async def _fill_address_reserve(self, discovery_id, wallet_name, found, reserve, checked_at):
+        """Store the next unused addresses of a discovery (FEAT-ADDR-1).
+
+        Caller owns the transaction. Reserve rows stay apart from the
+        registry: no evidence, no scope, no inventory. ``found`` addresses
+        that were reserved are used now (status ``USED``). The previous
+        ``RESERVED`` rows of this discovery are replaced by the new range; a
+        ``USED`` row is never set back to ``RESERVED``. An address already in
+        the registry is not reserved (it is checked as a registry address).
+        """
+        now = _now()
+        found_addresses = sorted({m["address"] for m in found})
+        for address in found_addresses:
+            await self.db.execute(
+                "UPDATE address_reserve SET status = 'USED', used_at = ? "
+                "WHERE address = ? AND status = 'RESERVED'", (now, address))
+        wanted = {r["address"] for r in reserve["addresses"]}
+        cursor = await self.db.execute(
+            "SELECT address FROM address_reserve WHERE discovery_id = ? AND status = 'RESERVED'",
+            (discovery_id,))
+        for row in await cursor.fetchall():
+            if row["address"] not in wanted:
+                await self.db.execute("DELETE FROM address_reserve WHERE address = ?", (row["address"],))
+        for item in reserve["addresses"]:
+            if await self.get_known_address(item["address"]) is not None:
+                continue
+            await self.db.execute(
+                """
+                INSERT INTO address_reserve (
+                    address, discovery_id, wallet_name, branch_index, address_index,
+                    derivation_path, status, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, 'RESERVED', ?)
+                ON CONFLICT(address) DO UPDATE SET
+                    discovery_id = excluded.discovery_id,
+                    wallet_name = excluded.wallet_name,
+                    branch_index = excluded.branch_index,
+                    address_index = excluded.address_index,
+                    derivation_path = excluded.derivation_path
+                """,
+                (item["address"], discovery_id, wallet_name, item["branch_index"],
+                 item["address_index"], item["derivation_path"], now),
+            )
+        used = list(reserve["used_index"])
+        for branch in (0, 1):
+            cursor = await self.db.execute(
+                "SELECT MAX(address_index) AS m FROM address_reserve "
+                "WHERE discovery_id = ? AND branch_index = ? AND status = 'USED'",
+                (discovery_id, branch))
+            row = await cursor.fetchone()
+            if row and row["m"] is not None:
+                used[branch] = max(used[branch], int(row["m"]))
+        await self.db.execute(
+            "UPDATE wallet_discoveries SET reserve_size = ?, branch0_used_index = ?, "
+            "branch1_used_index = ?, reserve_filled_at = ?, reserve_checked_at = ? WHERE id = ?",
+            (int(reserve["size"]), used[0], used[1], now, checked_at or now, discovery_id))
+
+    async def _same_key_discovery(self, wallet_name, found):
+        """Discovery that already holds this key's derivations in this wallet.
+
+        Identity without the key: an existing XPUB_DISCOVERY evidence row of
+        the same wallet records the same address at the same branch/index.
+        Reusing its slot avoids a second discovery for another label or the
+        xpub/ypub/zpub spelling of the same key (FIX-IMPORT-1)."""
+        for item in found:
+            cursor = await self.db.execute(
+                "SELECT d.* FROM address_evidence e JOIN wallet_discoveries d ON d.id = e.discovery_id "
+                "WHERE e.address = ? AND e.wallet_name = ? AND e.source = 'XPUB_DISCOVERY' "
+                "AND e.branch_index = ? AND e.address_index = ? ORDER BY d.id LIMIT 1",
+                (item["address"], wallet_name, item["branch_index"], item["address_index"]))
+            row = await cursor.fetchone()
+            if row:
+                return dict(row)
+        return None
 
     async def _record_address_conflict(
         self, address: str, existing: dict[str, Any],
@@ -3141,6 +3249,42 @@ class Database:
             "DELETE FROM trace_edges WHERE trace_id = ?", (trace_id,)
         )
         await self.db.commit()
+
+    async def restore_trace_result(
+        self, trace_id: int, edges: list[TraceEdge], status: str, updated_at: str
+    ) -> None:
+        """Put back a trace's previously stored derived result in one transaction.
+
+        Used when a re-computation of an existing trace fails part-way
+        (FIX-TRACE-1): the trace keeps its last complete result instead of a
+        partly rebuilt graph. ``updated_at`` is restored too, so the trace does
+        not claim a fresh computation that did not happen.
+        """
+        try:
+            await self.db.execute("DELETE FROM trace_edges WHERE trace_id = ?", (trace_id,))
+            await self.db.executemany(
+                """
+                INSERT OR REPLACE INTO trace_edges (
+                    trace_id, source_txid, source_vout, spending_txid,
+                    destination_txid, destination_vout, hop_number, relationship_type
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (trace_id, e.source_txid, e.source_vout, e.spending_txid,
+                     e.destination_txid, e.destination_vout, e.hop_number,
+                     e.relationship_type)
+                    for e in edges
+                ],
+            )
+            await self.db.execute(
+                "UPDATE traces SET status = ?, updated_at = ? WHERE id = ?",
+                (status, updated_at, trace_id),
+            )
+            await self.db.commit()
+        except Exception:
+            await self.db.rollback()
+            raise
 
     # ------------------------------------------------------------------
     # Annotations
@@ -3615,6 +3759,20 @@ class Database:
         )
         rows = await cursor.fetchall()
         return [self._acquisition_from_row(r) for r in rows]
+
+    async def fill_empty_acquisition_source(self, acq_id: int, source: str) -> bool:
+        """FIX-IMPORT-3: set ``source`` only while it is empty (NULL or blank).
+
+        The condition is part of the UPDATE, so a source set in the meantime is
+        never overwritten. No other column changes except ``updated_at``.
+        Returns True when the row was filled."""
+        cursor = await self.db.execute(
+            "UPDATE acquisitions SET source = ?, updated_at = ? "
+            "WHERE id = ? AND (source IS NULL OR TRIM(source) = '')",
+            (source, _now(), acq_id),
+        )
+        await self.db.commit()
+        return cursor.rowcount == 1
 
     async def update_acquisition(self, acq_id: int, **changes: Any) -> dict[str, Any] | None:
         setters: list[str] = []

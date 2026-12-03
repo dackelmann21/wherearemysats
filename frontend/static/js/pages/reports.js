@@ -118,6 +118,9 @@ window.ReportsPage = (function () {
             (annotations[o.outpoint] && annotations[o.outpoint].source ? '<br>Source: ' + esc(annotations[o.outpoint].source) : '') +
             (annotations[o.outpoint] && annotations[o.outpoint].note ? '<br>Note: ' + esc(annotations[o.outpoint].note) : '') +
             '<br>Acquisition review: ' + esc(o.acquisition_review_status || 'Unavailable') + ' · Ownership review: ' + esc(o.ownership_review_status || 'Unavailable') +
+            // FIX-ORIGIN-1: a stored decision on a foreign output; moved only on request.
+            (o.anchor_placement === 'FOREIGN_OUTPUT' ? '<br><span class="alert warn" data-anchor-placement>This No-Acquisition decision lies on an output that is not yours. ' +
+              'Open the output to move it to the entry output (entry into your own custody).</span>' : '') +
             (o.review_reasons || []).map(function (reason) { return '<br>' + esc(reason.dimension + ': ' + reason.reason); }).join('') +
             '<br><button class="btn small" data-prov-output="' + esc(o.outpoint) + '" data-origin-output="' + esc(o.outpoint) + '">Open output / origin review</button></p>';
         }).join('') : '<p>No origins in this filter.</p>');
@@ -140,7 +143,8 @@ window.ReportsPage = (function () {
     if (view === 'current-wallet') return '<div class="acq-row report-wallet-row" role="row">' +
       '<div role="cell">' + esc((r.wallet_matches || []).map(function (w) { return w.wallet_label; }).filter(function (v, i, a) { return a.indexOf(v) === i; }).join(', ') || r.address || 'No label') + '</div>' +
       '<div class="mono report-wallet-amount" role="cell">' + esc(Fmt.btc(r.amount_sats)) + ' BTC</div>' +
-      '<div class="mono report-wallet-output" role="cell"><button type="button" class="link-button" data-report-output-id="' + esc(r.outpoint) + '" title="Open output / origin review">' + esc(r.outpoint) + '</button></div>' +
+      '<div class="mono report-wallet-output" role="cell"><button type="button" class="link-button" data-report-output-id="' + esc(r.outpoint) + '" title="' + esc(r.outpoint) +
+        '" aria-label="Open output / origin review for ' + esc(r.outpoint) + '">' + esc(Fmt.shortOutpoint(r.outpoint)) + '</button>' + Fmt.copyBtn(r.outpoint, 'TXID:VOUT') + '</div>' +
       '<div role="cell"><span class="report-coverage report-coverage-' + esc(r.coverage_status) + '">' + esc(labels[r.coverage_status]) + '</span></div>' +
       '<div role="cell"><details data-load-origins="' + esc(r.outpoint) + '"><summary>Known origins: ' + (r.known_acquisition_count == null ? r.acquisition_ids.length : r.known_acquisition_count) +
       ' Acquisition IDs · ' + (r.known_no_acquisition_anchor_count == null ? r.no_acquisition_anchor_outpoints.length : r.known_no_acquisition_anchor_count) +
@@ -175,6 +179,7 @@ window.ReportsPage = (function () {
           (r.offset > 0 ? link(pageLink(Math.max(0, r.offset - r.limit)), 'Previous page') : '') + ' ' +
           (r.offset + r.limit < r.total ? link(pageLink(r.offset + r.limit), 'Next page') : '') + '</nav>';
         wireOutputs(target);
+        Fmt.bindCopy(target);
         target.querySelectorAll('[data-load-origins]').forEach(function (details) {
           var loaded = false, busy = false, panel = details.querySelector('.report-origin-scroll');
           function origins() {
@@ -313,7 +318,7 @@ window.ReportsPage = (function () {
       ((dashboard && dashboard.wallets) || (params.has('wallet') ? [params.get('wallet')] : [])).map(function (w) { return '<option value="wallet:' + esc(w) + '">' + esc(w || '(unlabelled)') + '</option>'; }).join('') +
       '</select></label><button class="btn" id="report-refresh" title="Reloads saved observations; does not scan the wallet">Reload saved report</button></div><div id="report-stamp" class="report-stamp" role="status">Loading data revision…</div>' +
       filtersHtml() + (view === 'dashboard' ? '<div id="getting-started" class="getting-started-slot"></div>' : '') +
-      '<div id="report-body"></div>' + help() +
+      '<div id="reserve-hints"></div><div id="exit-mark-hints"></div><div id="anchor-placement-hints"></div><div id="report-body"></div>' + help() +
       (view === 'dashboard' ? '<p class="hint" id="getting-started-show"><a href="/#dashboard" data-gs-show>Show the getting-started checklist</a></p>' : '');
     root.querySelector('#report-wallet').value = params.has('wallet') ? 'wallet:' + params.get('wallet') : '';
     root.querySelector('#report-wallet').addEventListener('change', function () {
@@ -329,6 +334,70 @@ window.ReportsPage = (function () {
     root.querySelector('#report-refresh').addEventListener('click', load);
     load();
     if (view === 'dashboard') checklist();
+    reserveHints();
+    exitMarkHints();
+    anchorPlacementHints();
+  }
+  // FIX-ORIGIN-1: stored No-Acquisition decisions on outputs that are not yours
+  // (read-only check; moving happens only on the user's click).
+  var anchorPlacementToken = 0;
+  function anchorPlacementHints() {
+    var slot = root.querySelector('#anchor-placement-hints'), token = ++anchorPlacementToken;
+    if (!slot || view !== 'dashboard' || typeof API.anchorPlacement !== 'function') return;
+    API.anchorPlacement().then(function (r) {
+      if (token !== anchorPlacementToken || !r || !r.count) { if (token === anchorPlacementToken) slot.innerHTML = ''; return; }
+      slot.innerHTML = '<div class="alert warn anchor-placement-hint"><p>' + r.count +
+        (r.count === 1 ? ' No-Acquisition decision lies' : ' No-Acquisition decisions lie') +
+        ' on an output that is not yours. Since 0.22.0 the anchor lies on the entry into your own custody.</p><ul>' +
+        r.affected.map(function (a) {
+          return '<li><span class="mono" title="' + esc(a.outpoint) + '">' + esc(shortOutpoint(a.outpoint)) + '</span> ' +
+            outputAction(a.outpoint) + ' ' +
+            (a.entry_outpoint ? '<button class="btn small" data-anchor-move="' + esc(a.outpoint) + '">Move to entry output ' +
+              esc(shortOutpoint(a.entry_outpoint)) + '</button>' : '<span class="hint">' + esc(a.reason || '') + ' No unique entry output.</span>') +
+            '</li>';
+        }).join('') + '</ul><p data-anchor-move-feedback aria-live="polite"></p></div>';
+      wireOutputs(slot);
+      slot.querySelectorAll('[data-anchor-move]').forEach(function (b) { b.addEventListener('click', function () {
+        var k = b.dataset.anchorMove.split(':');
+        b.disabled = true;
+        API.entryResolution(k[0], Number(k[1]), {}).then(function () {
+          anchorPlacementHints();
+          load();
+        }).catch(function (e) {
+          b.disabled = false;
+          var f = slot.querySelector('[data-anchor-move-feedback]');
+          if (f) f.textContent = e.message;
+        });
+      }); });
+    }).catch(function () {});
+  }
+  // FEAT-EXIT-1: open exit confirmations of marked UTXOs (dashboard only).
+  var exitMarkToken = 0;
+  function exitMarkHints() {
+    var slot = root.querySelector('#exit-mark-hints'), token = ++exitMarkToken;
+    if (!slot || view !== 'dashboard' || typeof API.exitMarksSummary !== 'function') return;
+    API.exitMarksSummary().then(function (s) {
+      if (token !== exitMarkToken || !s || !s.open_confirmations) return;
+      slot.innerHTML = '<div class="alert warn exit-mark-hint">' + s.open_confirmations +
+        (s.open_confirmations === 1 ? ' open exit confirmation' : ' open exit confirmations') +
+        ': marked UTXOs were spent. ' + link('/#inventory', 'Review and confirm in Wallet Inventory') + '</div>';
+    }).catch(function () {});
+  }
+  // FEAT-ADDR-1: dashboard shows stage 1 (address reserve low); Current
+  // Wallet shows stage 2 next to the holdings (the app banner shows it too).
+  var reserveToken = 0;
+  function reserveHints() {
+    var slot = root.querySelector('#reserve-hints'), token = ++reserveToken, page = view;
+    if (!slot || !window.AddressReserve || typeof API.addressReserve !== 'function') return;
+    API.addressReserve().then(function (data) {
+      if (token !== reserveToken || page !== view) return;
+      var wallets = (data && data.wallets) || [];
+      var scope = params.has('wallet') ? params.get('wallet') : null;
+      wallets = wallets.filter(function (w) { return scope === null || w.wallet_name === scope; });
+      var wanted = page === 'dashboard' ? 'LOW' : page === 'current-wallet' ? 'EXHAUSTED' : null;
+      slot.innerHTML = wallets.filter(function (w) { return w.level === wanted; }).map(window.AddressReserve.message).join('');
+      window.AddressReserve.bind(slot);
+    }).catch(function () {});
   }
   // Preselect the previous calendar year (UTC) when it has Exits, otherwise every year.
   function defaultExportYears(years, thisYear) {

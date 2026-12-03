@@ -18,7 +18,7 @@ import aiosqlite
 from backend.acquisitions.position import PositionContext, descendant_summary, open_movements
 from backend.acquisitions.position_queries import (
     custodial_boundaries, exit_deposit_boundaries_by_acquisition, explained_sources_by_acquisition)
-from backend.acquisitions.service import position_state_from_row
+from backend.acquisitions.service import derive_exit_status, position_state_from_row
 from backend.config import get_settings
 from backend.persistence.database import Database
 from backend.persistence.inventory import metadata, population_keys
@@ -186,6 +186,8 @@ async def build(db, source_engine):
         a['exchange_exits'] = exit_summaries[a['id']]
         a['exchange_exit_count'] = len(a['exchange_exits'])
         a['position_state'] = position_state_from_row(a, survey.get(a['id'], 0), descendant)
+        # FEAT-EXIT-1b: same derivation and inputs as /api/acquisitions (_row_to_acquisition).
+        a['exit_status'] = derive_exit_status(a, a['position_state'], descendant, a['exchange_exits'])
         a['wallet_position'] = locations.get(a['id'], {})
         a['current_outpoints'] = sorted(set(a['wallet_position'].get('current_outpoints', [])))
         a['linked_exchange_exit_ids'] = sorted(links[a['id']])

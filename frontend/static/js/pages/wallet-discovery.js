@@ -2,6 +2,11 @@
 window.WalletDiscoveryPage = (function () {
   let root = null, handle = null, revision = null, timer = null, epoch = 0, busy = false;
   let refresh = function () {};
+  // FEAT-ADDR-1: address reserve size per wallet (default 20, at most 200).
+  // The last size of a wallet is proposed again; ``preset`` opens the dialog
+  // for one wallet (button "Start discovery" of the reserve messages).
+  const RESERVE_DEFAULT = 20, RESERVE_MAX = 200;
+  let proposals = {}, reserveEdited = false, preset = null;
   function esc(value) { return Fmt.esc(String(value == null ? "" : value)); }
   function template() {
     return '<div class="panel" id="reg-discovery"><h2>Wallet discovery (one-time)</h2>' +
@@ -11,7 +16,16 @@ window.WalletDiscoveryPage = (function () {
       '<div class="discovery-row">' +
       '<div class="discovery-field"><label for="d-wallet">Wallet name</label><input id="d-wallet" type="text" maxlength="200" placeholder="discovery"></div>' +
       '<div class="discovery-field"><label for="d-label">Label</label><input id="d-label" type="text" maxlength="200"></div>' +
+      '<div class="discovery-field discovery-field-narrow"><label for="d-reserve">Address reserve per branch</label>' +
+      '<input id="d-reserve" type="number" min="1" max="' + RESERVE_MAX + '" value="' + RESERVE_DEFAULT + '"></div>' +
       '</div>' +
+      '<p class="hint" id="d-reserve-hint">Address reserve: the next unused receive and change addresses (default ' + RESERVE_DEFAULT +
+      ', at most ' + RESERVE_MAX + ') are stored so that &quot;Recheck saved addresses&quot; also finds new activity on them. ' +
+      'The xpub itself is not stored. Anyone with the database can see these future addresses. ' +
+      'The size is kept with the wallet and proposed again at its next discovery.</p>' +
+      '<div class="alert warn" id="d-wallet-hint"><strong>Wallet name matters.</strong> To update a wallet by scanning its key again, ' +
+      'enter exactly the same wallet name as before. Addresses already in the registry are kept unchanged; ' +
+      'only newly found addresses are added, under the wallet name entered here.</div>' +
       '<div class="discovery-field"><label for="d-key">Extended public key</label>' +
       '<textarea id="d-key" autocomplete="off" spellcheck="false" placeholder="XPUB / YPUB / ZPUB — never a seed or private key"></textarea></div>' +
       '<div class="discovery-field discovery-field-narrow"><label for="d-script">Wallet script type</label>' +
@@ -45,6 +59,26 @@ window.WalletDiscoveryPage = (function () {
     discard.disabled = busy;
   }
   function message(text) { if (root) root.querySelector("#d-status").textContent = text; }
+  function propose() {
+    if (!root || reserveEdited) return;
+    const name = root.querySelector("#d-wallet").value.trim() || "discovery";
+    root.querySelector("#d-reserve").value = String(proposals[name] || RESERVE_DEFAULT);
+  }
+  function reserveSize() {
+    const raw = root.querySelector("#d-reserve").value;
+    const n = Number(raw === "" ? RESERVE_DEFAULT : raw);
+    return Number.isInteger(n) && n >= 1 && n <= RESERVE_MAX ? n : null;
+  }
+  function loadProposals() {
+    if (typeof API.addressReserve !== "function") return;
+    const generation = epoch;
+    API.addressReserve().then(function (r) {
+      if (generation !== epoch || !root) return;
+      proposals = {};
+      (r.wallets || []).forEach(function (w) { proposals[w.wallet_name] = w.reserve_size; });
+      propose();
+    }).catch(function () {});
+  }
   function reviewHtml(r) {
     return '<h3>Review discovered results</h3><p>' + esc(r.wallet_name) + ' · ' + esc(r.network) +
       ' · ' + esc(r.script_type) + ' · ' + esc(r.scan_mode) + '</p>' +
@@ -54,13 +88,16 @@ window.WalletDiscoveryPage = (function () {
       ', scanned through ' + r.branch0_scanned_through + '); change: ' + r.branch1_found +
       ' (last used index ' + r.branch1_last_index + ', scanned through ' + r.branch1_scanned_through + ').</p>' +
       '<p>' + r.found_vout_count + ' matching outputs in ' + r.trace_count + ' transactions.</p>' +
+      (r.reserve ? '<p>Address reserve: ' + esc(r.reserve.size) + ' unused addresses per branch, receive from index ' +
+        esc(r.reserve.branch0_from) + ', change from index ' + esc(r.reserve.branch1_from) +
+        '. Stored on import as reserve, not as owned addresses; the xpub is not stored.</p>' : '') +
       (r.warnings || []).map(function (w) { return '<div class="alert warn">' + esc(w) + '</div>'; }).join("") +
       '<table style="width:100%"><thead><tr><th>Address</th><th>Derivation</th><th>First seen</th><th>Registry wallet</th></tr></thead><tbody>' +
       (r.matched || []).map(function (m) {
         return '<tr><td class="mono">' + esc(m.address) + '</td><td>' + esc(m.derivation_path) +
           '</td><td>' + esc(m.first_seen_at || "Unknown") + '</td><td>' + esc(m.existing_wallet || "New") + '</td></tr>';
       }).join("") + '</tbody></table><p>Import records these addresses as XPUB_DISCOVERY ownership evidence. ' +
-      'Existing wallet conflicts are surfaced rather than silently reassigned. Import does not scan again.</p>';
+      'Addresses already in the registry are kept unchanged and only new addresses are imported. Import does not scan again.</p>';
   }
   function show(s) {
     if (!root) return;
@@ -77,7 +114,9 @@ window.WalletDiscoveryPage = (function () {
     if (s.state === "READY") text += "\nNothing imported. Result expires in approximately " + Math.ceil(s.expires_in / 60) + " minutes.";
     if (s.state === "COMMITTED") {
       const o = s.outcome;
-      text = "Imported " + o.imported + ", duplicates " + o.duplicates + ", conflicts " + o.conflicts + ". No second scan was started.";
+      text = "Imported " + o.imported + " new addresses; " + o.duplicates + " already known, kept unchanged" +
+        ((o.existing_wallets || []).length ? " (wallet " + o.existing_wallets.join(", ") + ")" : "") +
+        ". No second scan was started.";
       handle = null;
     }
     message(text);
@@ -109,11 +148,13 @@ window.WalletDiscoveryPage = (function () {
     if (busy || handle) return;
     const key = root.querySelector("#d-key");
     if (!key.value.trim()) { message("Enter a public extended key."); return; }
+    const reserve = reserveSize();
+    if (reserve == null) { message("Address reserve must be a whole number from 1 to " + RESERVE_MAX + "."); return; }
     const start = root.querySelector("#d-start").value, stop = root.querySelector("#d-stop").value;
     const payload = { key: key.value.trim(), wallet_name: root.querySelector("#d-wallet").value.trim() || "discovery",
       label: root.querySelector("#d-label").value.trim(), script_type: root.querySelector("#d-script").value,
       gap_limit: Number(root.querySelector("#d-gap").value), start_height: start === "" ? null : Number(start),
-      end_height: stop === "" ? null : Number(stop) };
+      end_height: stop === "" ? null : Number(stop), reserve_size: reserve };
     key.value = "";
     busy = true;
     const generation = ++epoch;
@@ -137,6 +178,7 @@ window.WalletDiscoveryPage = (function () {
     API.walletScanCommit(current, revision).then(function (s) {
       if (generation !== epoch) return;
       busy = false; show(s); refresh();
+      if (window.AddressReserve) window.AddressReserve.refreshBanner();
     }).catch(function (err) {
       if (generation !== epoch) return;
       busy = false; message(err.message); poll();
@@ -166,7 +208,23 @@ window.WalletDiscoveryPage = (function () {
     root.querySelector("#btn-d-scan").addEventListener("click", scan);
     root.querySelector("#btn-d-import").addEventListener("click", commit);
     root.querySelector("#btn-d-discard").addEventListener("click", discard);
+    reserveEdited = false;
+    root.querySelector("#d-reserve").addEventListener("input", function () { reserveEdited = true; });
+    root.querySelector("#d-wallet").addEventListener("input", propose);
+    root.querySelector("#d-wallet").addEventListener("change", propose);
+    if (preset && !handle) {
+      root.querySelector("#d-wallet").value = preset;
+      if (root.scrollIntoView) root.scrollIntoView();
+      message("Discovery for wallet " + preset + ": enter its xpub again to refill the address reserve.");
+    }
+    preset = null;
+    propose(); loadProposals();
     controls(""); if (handle) poll();
+  }
+  // Open the discovery dialog for exactly this wallet (FEAT-ADDR-1).
+  function openFor(walletName) {
+    preset = String(walletName || "");
+    App.showView("registry");
   }
   function invalidate() {
     ++epoch; clearTimeout(timer); handle = null; revision = null; busy = false;
@@ -176,5 +234,5 @@ window.WalletDiscoveryPage = (function () {
       message("Pending discovery invalidated by registry reset."); controls("");
     }
   }
-  return { template: template, bind: bind, stop: stop, invalidate: invalidate };
+  return { template: template, bind: bind, stop: stop, invalidate: invalidate, openFor: openFor };
 })();

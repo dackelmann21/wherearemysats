@@ -30,7 +30,9 @@ database server and no external service.
 RPC credentials are stored server-side (environment or a settings file with mode 0600)
 and are never sent to the browser. Extended public keys for wallet discovery are parsed
 in memory only and never stored or logged; the node is only asked about derived
-addresses.
+addresses. Discovery stores, besides the used addresses, a finite reserve of the next
+unused receive and change addresses (default 20 per branch); whoever has the database
+can see these future addresses.
 
 ## Basic terms
 
@@ -67,8 +69,11 @@ addresses.
 
 1. **Wallet setup.** You import known addresses or run a one-time wallet discovery from an
    extended public key. The result is a registry of addresses with the evidence for each
-   one. A manual refresh asks the node for the current unspent outputs of these addresses
-   and stores them as the wallet inventory.
+   one, plus an address reserve of the next unused addresses per branch. A manual recheck
+   asks the node for the current unspent outputs of these addresses and of the reserve and
+   stores them as the wallet inventory; a reserve address with an output becomes a saved
+   address. When the reserve of a wallet runs low, WAMS asks for another discovery
+   ("xpub refresh required").
 2. **Records.** You record acquisitions (single or CSV import) and, when coins went to an
    exchange, exits. Both refer to exact outputs and transactions.
 3. **Tracing.** From an acquisition or any start output, WAMS asks the node for each
@@ -81,6 +86,29 @@ addresses.
 5. **Reports and exports.** The Blockchain History Report shows recorded exits of selected
    years with their path back to the documented origins; CSV exports deliver the same
    facts as tables. Sensitive free text is excluded from exports by default.
+
+## Selling coins: mark, sell, confirm
+
+1. **Sort by origin.** Wallet Inventory shows for every current UTXO its documented
+   origins and their dates ("Origin from"): the block time of each anchor output, plus the
+   acquisition date you entered. With several origins the span from the oldest to the
+   newest is shown; sorting uses the newest. Unresolved origins are "unknown" and sort
+   last. These are data only: no prices, no holding period, no suggestion what to sell.
+2. **Mark.** Mark the UTXOs you want to sell ("Mark for exit"). The "Exit marks" view
+   shows their sum, their origins, the class an exit of exactly these UTXOs would have and
+   a `TXID:VOUT` list for the coin control of your wallet.
+3. **Sell in your wallet.** WAMS is watch-only; you select the coins and send them in your
+   own wallet.
+4. **Recheck.** After "Recheck saved addresses" WAMS shows which marked UTXOs were spent
+   and by which transaction ("Spent – confirm exit"); the dashboard counts open
+   confirmations. Without the node's `txospenderindex` you enter the spending TXID
+   yourself.
+5. **Confirm.** **WAMS does not detect exchange addresses.** A spend becomes an exit only
+   when you confirm it: one by one in the exit editor (you select the output that went to
+   the exchange) or in bulk for transactions with exactly one output outside your
+   wallet. "No exit" closes a mark without an exit, for example for a payment or a move
+   to another wallet of yours. The acquisition then shows "Partly exited", "Fully
+   exited" or "Not held, no exit".
 
 Long operations (node scans, large imports, reports over many records) run in the
 background inside the container; the UI polls for progress. WAMS is built for one

@@ -13,8 +13,12 @@ window.TracesPage = (function () {
       let html =
         '<div class="traces-header">' +
         '<h1>Traces <span class="hint">(' + traces.length + ')</span></h1>' +
+        '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+        '<button class="btn small" id="btn-rerun-all" title="Recompute every saved trace with the current code and data. Classifications, Acquisitions, No-Acquisition decisions, Exits and notes are not changed.">Re-run all traces</button>' +
         '<button class="btn small danger" id="btn-delete-all">Delete all traces</button>' +
         '</div>' +
+        '</div>' +
+        '<div id="rerun-status"></div>' +
         '<label>Filter traces <select id="trace-prov-filter" disabled><option value="">All</option>' +
         '<option value="UNANCHORED">Contains UNANCHORED managed outputs</option></select></label>' +
         '<p class="hint" id="trace-prov-feedback">Checking Acquisition provenance of managed outputs in saved traces…</p>';
@@ -24,7 +28,9 @@ window.TracesPage = (function () {
           '  <div class="meta">' +
           '    <div class="name">' + Fmt.esc(t.name || ("Trace #" + t.id)) + '</div>' +
           '    <div class="sub">' + Fmt.esc(Fmt.shortTxid(t.start_txid, 12)) + (t.start_address ? " · " + Fmt.esc(Fmt.shortAddress(t.start_address)) : "") + "</div>" +
-          '    <div class="sub">created ' + Fmt.dateOnly(Date.parse(t.created_at) / 1000) + " · updated " + Fmt.dateOnly(Date.parse(t.updated_at) / 1000) + "</div>" +
+          '    <div class="sub">created ' + Fmt.dateOnly(Date.parse(t.created_at) / 1000) +
+          ' · <span class="last-computed" title="Last time this trace\'s result (graph or status) was stored, in UTC">last computed ' +
+          Fmt.date(Date.parse(t.updated_at) / 1000) + " UTC</span></div>" +
           "  </div>" +
           '  <span class="status-tag ' + t.status + '">' + t.status + "</span>" +
           '<span class="trace-acquisition-provenance"></span>' +
@@ -86,6 +92,24 @@ window.TracesPage = (function () {
         });
       });
 
+      // Re-run all traces (FIX-TRACE-1): confirmation, progress, summary.
+      el.querySelector("#btn-rerun-all").addEventListener("click", function () {
+        var n = traces.length;
+        if (!confirm("Re-run all " + n + " traces with the current code and data?\n\n" +
+            "Only derived results (trace graph and status) are recomputed. Classifications, " +
+            "Acquisitions, No-Acquisition decisions, Exits and notes stay unchanged. " +
+            "Traces with a running analysis are skipped.")) return;
+        var button = el.querySelector("#btn-rerun-all");
+        button.disabled = true;
+        API.rerunAllTraces().then(function (state) {
+          showRerun(el, state);
+        }).catch(function (err) {
+          button.disabled = false;
+          showError(el, err);
+        });
+      });
+      API.rerunAllTracesState().then(function (state) { showRerun(el, state); }).catch(function () {});
+
       // Delete-all traces: explicit destructive double-confirmation.
       el.querySelector("#btn-delete-all").addEventListener("click", function () {
         var n = traces.length;
@@ -102,6 +126,46 @@ window.TracesPage = (function () {
     }).catch(function (err) {
       el.innerHTML = '<div class="alert error">' + Fmt.esc(err.message) + "</div>";
     });
+  }
+
+  var rerunPoll = null;
+
+  function rerunSummary(state) {
+    var when = state.finished_at ? Fmt.date(Date.parse(state.finished_at) / 1000) + " UTC" : "";
+    var html = "<b>Re-run of all traces finished " + Fmt.esc(when) + ".</b> " +
+      state.recomputed + " of " + state.total + " recomputed, " +
+      state.changed + " with a changed result, " + state.failed + " failed.";
+    if (state.recomputed > 0 && !state.changed && !state.failed) html += " No changes.";
+    if (state.failures && state.failures.length) {
+      html += '<ul class="rerun-failures">' + state.failures.map(function (f) {
+        return "<li>Trace #" + f.trace_id + " " + Fmt.esc(f.name || "") + ": " + Fmt.esc(f.reason) + "</li>";
+      }).join("") + "</ul>";
+    }
+    return '<div class="alert ' + (state.failed ? "warn" : "info") + '" id="rerun-summary">' + html + "</div>";
+  }
+
+  function showRerun(el, state) {
+    var target = el.querySelector("#rerun-status");
+    if (!target || !state) return;
+    var button = el.querySelector("#btn-rerun-all");
+    if (state.state === "RUNNING") {
+      if (button) button.disabled = true;
+      target.innerHTML = '<div class="alert info" id="rerun-progress"><span class="spinner"></span>' +
+        "<b>Re-running all traces…</b> " + state.processed + " of " + state.total + " processed.</div>";
+      if (rerunPoll === null) {
+        rerunPoll = setInterval(function () {
+          if (!el.querySelector("#rerun-status")) { clearInterval(rerunPoll); rerunPoll = null; return; }
+          API.rerunAllTracesState().then(function (next) {
+            if (next.state === "RUNNING") { showRerun(el, next); return; }
+            clearInterval(rerunPoll); rerunPoll = null;
+            render(el);  // statuses and "last computed" changed
+          }).catch(function () {});
+        }, 1500);
+      }
+      return;
+    }
+    if (button) button.disabled = false;
+    target.innerHTML = state.state === "COMPLETE" ? rerunSummary(state) : "";
   }
 
   function showError(el, err) {

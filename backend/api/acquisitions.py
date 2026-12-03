@@ -511,6 +511,15 @@ async def _parse_and_preview_rows(
             AcquisitionOriginCandidate.model_validate(c) for c in (prev.get("candidates") or [])
         ]
         rr.existing_acquisition_id = prev.get("existing_acquisition_id")
+        rr.existing_acquisition_date = prev.get("existing_acquisition_date")
+        rr.existing_source = prev.get("existing_source")
+        if prev["status"] == "DUPLICATE":
+            rr.origin_vout = prev.get("origin_vout")
+            # FIX-IMPORT-3: an existing Acquisition with an empty source gets
+            # the row's source (CSV column, else "Source for all rows"). A set
+            # source is never overwritten; a differing value is informative.
+            if r.source and not (rr.existing_source or "").strip():
+                rr.status = AcquisitionImportRowStatus.SOURCE_FILL
         if prev["status"] == "READY":
             rr.origin_vout = prev["origin_vout"]
             rr.acquisition_date = prev.get("acquisition_date")
@@ -526,9 +535,12 @@ async def _parse_and_preview_rows(
 def _preview_counts(
     prepared: list[tuple[AcquisitionImportRowResult, Optional[AcquisitionCreate]]],
 ) -> dict[str, int]:
-    counts = {"ready": 0, "duplicates": 0, "invalid": 0, "review_required": 0}
+    counts = {"ready": 0, "duplicates": 0, "invalid": 0, "review_required": 0,
+              "source_fills": 0}
     for rr, _payload in prepared:
-        if rr.status == "DUPLICATE":
+        if rr.status in ("SOURCE_FILL", "SOURCE_FILLED"):
+            counts["source_fills"] += 1
+        elif rr.status == "DUPLICATE":
             counts["duplicates"] += 1
         elif rr.status == "INVALID":
             counts["invalid"] += 1
@@ -567,6 +579,7 @@ async def acquisitions_csv_preview_endpoint(
         invalid=counts["invalid"],
         review_required=counts["review_required"],
         failed=0,
+        source_fills=counts["source_fills"],
         delimiter=parsed.delimiter,
         header_columns=parsed.header_columns,
         ignored_columns=parsed.ignored_columns,
@@ -581,7 +594,8 @@ async def acquisitions_csv_import_endpoint(
     """Create the READY rows the user explicitly selected from the preview.
 
     Only the line numbers in ``payload.lines`` are submitted for creation and
-    only while they are still READY (a same-batch sibling can legitimately turn
+    only while they are still READY (or SOURCE_FILL: then only the empty source
+    of the existing Acquisition is written, FIX-IMPORT-3) (a same-batch sibling can legitimately turn
     a later row into a DUPLICATE; such rows are skipped, never re-created).
     Each successful row goes through the exact same ``create_acquisition``
     service path as the manual form (one CSV row = one Acquisition + its normal
@@ -598,6 +612,16 @@ async def acquisitions_csv_import_endpoint(
 
     for rr, create_payload in prepared:
         if rr.line not in requested or create_payload is None:
+            continue
+        if rr.status == AcquisitionImportRowStatus.SOURCE_FILL:
+            # FIX-IMPORT-3: write only this Acquisition's empty source.
+            if await srv.db.fill_empty_acquisition_source(rr.existing_acquisition_id, rr.source):
+                rr.status = AcquisitionImportRowStatus.SOURCE_FILLED
+            else:
+                # Filled in the meantime (e.g. a same-batch sibling): unchanged.
+                rr.status = AcquisitionImportRowStatus.DUPLICATE
+                current = await srv.db.get_acquisition(rr.existing_acquisition_id)
+                rr.existing_source = current["source"] if current else None
             continue
         if rr.status != AcquisitionImportRowStatus.READY:
             continue
@@ -643,6 +667,7 @@ async def acquisitions_csv_import_endpoint(
         invalid=counts["invalid"],
         review_required=counts["review_required"],
         failed=failed,
+        source_fills=counts["source_fills"],
         delimiter=parsed.delimiter,
         header_columns=parsed.header_columns,
         ignored_columns=parsed.ignored_columns,

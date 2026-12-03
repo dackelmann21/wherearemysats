@@ -21,7 +21,7 @@ Log in to the server and paste this block:
 curl -fsSL https://get.docker.com | sudo sh
 
 # 2. Download WAMS, check the checksum and unpack it into ~/wherearemysats
-VERSION=0.19.9
+VERSION=0.22.2
 BASE=https://github.com/dackelmann21/wherearemysats/releases/download/v$VERSION
 mkdir -p ~/wherearemysats && cd ~/wherearemysats
 curl -fsSLO $BASE/wams-public-$VERSION.tar.gz
@@ -44,7 +44,7 @@ curl -fsS --retry 12 --retry-delay 5 --retry-all-errors http://127.0.0.1:8080/he
 `sha256sum -c` must print `OK`; otherwise nothing is unpacked and you should not use
 the download.
 
-**Expected result of step 5:** `{"status":"ok","app":"wherearemysats","version":"0.19.9","db_connected":true}`.
+**Expected result of step 5:** `{"status":"ok","app":"wherearemysats","version":"0.22.2","db_connected":true}`.
 The first start takes a few seconds (the container shows `health: starting` in
 `sudo docker ps`); the check retries for about a minute. Lines like
 `curl: (7) Failed to connect`, "Connection reset by peer" or "connection refused"
@@ -73,23 +73,23 @@ yourself, use this instead of step 2 of the Quick install. Step 1 (Docker) stays
 same; installing Docker and building the image still need internet access on the server.
 
 1. On the [Releases page](https://github.com/dackelmann21/wherearemysats/releases),
-   download both files of the version: `wams-public-0.19.9.tar.gz` and
-   `wams-public-0.19.9.tar.gz.sha256`.
+   download both files of the version: `wams-public-0.22.2.tar.gz` and
+   `wams-public-0.22.2.tar.gz.sha256`.
 2. Optional, before copying: check the checksum on your computer. On Windows
    (PowerShell, in the download folder):
 
    ```powershell
-   Get-FileHash .\wams-public-0.19.9.tar.gz -Algorithm SHA256
+   Get-FileHash .\wams-public-0.22.2.tar.gz -Algorithm SHA256
    ```
 
    The printed hash must match the first word in the `.sha256` file (the case of the
-   letters does not matter). On Linux run `sha256sum -c wams-public-0.19.9.tar.gz.sha256`,
-   on macOS `shasum -a 256 -c wams-public-0.19.9.tar.gz.sha256`; both must print `OK`.
+   letters does not matter). On Linux run `sha256sum -c wams-public-0.22.2.tar.gz.sha256`,
+   on macOS `shasum -a 256 -c wams-public-0.22.2.tar.gz.sha256`; both must print `OK`.
 3. Copy both files to your home directory on the server. On Windows (PowerShell; `scp`
    is included since Windows 10), Linux or macOS, in the download folder:
 
    ```bash
-   scp wams-public-0.19.9.tar.gz wams-public-0.19.9.tar.gz.sha256 <user>@<vm-ip>:~
+   scp wams-public-0.22.2.tar.gz wams-public-0.22.2.tar.gz.sha256 <user>@<vm-ip>:~
    ```
 
    Replace `<user>` (your Linux user on the server) and `<vm-ip>` (the server's address
@@ -99,7 +99,7 @@ same; installing Docker and building the image still need internet access on the
    and unpack:
 
    ```bash
-   VERSION=0.19.9
+   VERSION=0.22.2
    mkdir -p ~/wherearemysats && cd ~/wherearemysats
    mv ~/wams-public-$VERSION.tar.gz* .
    sha256sum -c wams-public-$VERSION.tar.gz.sha256 && tar -xzf wams-public-$VERSION.tar.gz --strip-components=1
@@ -117,7 +117,7 @@ Read the [release notes](docs/releases/) of the new version first and make a bac
 with the new version number, rebuild and check:
 
 ```bash
-VERSION=0.19.9        # set the new version here
+VERSION=0.22.2        # set the new version here
 BASE=https://github.com/dackelmann21/wherearemysats/releases/download/v$VERSION
 cd ~/wherearemysats
 curl -fsSLO $BASE/wams-public-$VERSION.tar.gz
@@ -264,7 +264,7 @@ stay with the archive.
 sudo apt-get install -y git
 git clone https://github.com/dackelmann21/wherearemysats.git ~/wherearemysats
 cd ~/wherearemysats
-git checkout v0.19.9              # a release tag, not an arbitrary branch state
+git checkout v0.22.2              # a release tag, not an arbitrary branch state
 ```
 
 Then continue with step 3. To update: `git fetch --tags && git checkout v<new-version>`,
@@ -369,14 +369,21 @@ steps are done:
   limit → **Scan wallet** → review the result → import. The key is used in memory for
   this scan only and is not stored. Full history needs `blockfilterindex=basic` on the
   node; without it only current UTXOs are found.
+  **Address reserve per branch** (default 20, at most 200): WAMS stores this many unused
+  future receive and change addresses of the wallet, so the recheck also finds new
+  activity on them. Anyone with the database can see these future addresses (see
+  [SECURITY.md](SECURITY.md#secrets-and-data-at-rest)). When half of a branch is used,
+  Wallet Inventory and the Dashboard recommend another discovery; when none is left, a red
+  banner "xpub refresh required" stays at the top until you run discovery for that wallet
+  again (same wallet name, enter the key again).
 - **Import known addresses:** paste addresses or load a `.csv` file.
 
 Only mark addresses of your own on-chain wallets. Lightning wallets, exchanges and
 other services are not your on-chain wallet; record their payouts as acquisitions.
 Known Addresses and wallet discovery accept **mainnet** addresses and keys only.
 
-Then open **Wallet Setup → Wallet Inventory** and click **Update known wallet
-scripts**. The current holdings then appear in Wallet Inventory, Current Wallet and on
+Then open **Wallet Setup → Wallet Inventory** and click **Recheck saved
+addresses**. The current holdings then appear in Wallet Inventory, Current Wallet and on
 the Dashboard.
 
 **Record acquisitions.** In **Records & Origins**, use **+ Add Acquisition** with the

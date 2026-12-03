@@ -103,6 +103,17 @@ async def inventory_refresh_start(request: Request):
         return reply({"detail": str(exc)}, exc.status)
 
 
+@router.get('/api/inventory/address-reserve')
+async def inventory_address_reserve():
+    """Address reserve counter per discovered wallet (FEAT-ADDR-1).
+
+    Free addresses per branch, level OK / LOW / EXHAUSTED and the time of the
+    last recheck that covered the reserve. Never contains addresses or keys."""
+    srv = state()
+    from backend.persistence.address_reserve import reserve_status
+    return JSONResponse(await reserve_status(srv.db), headers={"Cache-Control": "no-store"})
+
+
 @router.get('/api/inventory/export.csv')
 async def inventory_export(request: Request,
     provenance: Optional[Literal['ANCHORED', 'PARTIAL', 'UNANCHORED', 'NEEDS_REVIEW']] = Query(None),
@@ -114,15 +125,21 @@ async def inventory_export(request: Request,
     report = await documentation_coverage_endpoint(request, Response(), provenance, wallet)
     if isinstance(report, Response):
         return report
-    if coverage_status is not None:
-        from backend.reporting.no_acquisition import positions
-        try:
-            if await revision(srv.db) != before:
-                raise ReadBudgetExceeded('Evidence changed; retry.')
-            summary = await positions(srv.db, srv.engine, report, limit=report.utxo_count)
-        except (ReadBudgetExceeded, TimeoutError):
+    # FEAT-EXIT-1: the lineage positions also supply the origin date columns.
+    # Without a coverage filter the export does not depend on them: when they
+    # cannot be computed, the origin columns say UNAVAILABLE.
+    from backend.reporting.no_acquisition import positions
+    try:
+        if await revision(srv.db) != before:
+            raise ReadBudgetExceeded('Evidence changed; retry.')
+        summary = await positions(srv.db, srv.engine, report, limit=report.utxo_count)
+    except (ReadBudgetExceeded, TimeoutError):
+        if coverage_status is not None:
             raise HTTPException(503, 'Inventory lineage unavailable; retry.')
+        summary = {'positions': [{'outpoint': u.outpoint, 'origin_date_status': 'UNAVAILABLE'} for u in report.utxos]}
+    if coverage_status is not None:
         selected = {u['outpoint'] for u in summary['positions'] if u['coverage_status'] == coverage_status}
         report = report.model_copy(update={'utxos': [u for u in report.utxos if u.outpoint in selected]})
-    return Response(inventory_csv(report), media_type='text/csv; charset=utf-8', headers={
+    origins = {u['outpoint']: u for u in summary['positions']}
+    return Response(inventory_csv(report, origins), media_type='text/csv; charset=utf-8', headers={
         'Content-Disposition': 'attachment; filename="wallet-inventory.csv"', 'Cache-Control': 'no-store'})

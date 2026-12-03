@@ -84,13 +84,35 @@ def render_csv(columns, records):
     return output.getvalue()
 
 
-def inventory_csv(report):
-    """Exactly one row per outpoint, even with overlapping wallet matches."""
+# FEAT-EXIT-1: appended after the existing columns, which stay unchanged.
+# origin_from is the newest anchor block time (the sort key), origin_oldest
+# the oldest; both empty when the origin date is unknown. Anchors carry their
+# type and on-chain block time; the Acquisition date is the user's entry.
+INVENTORY_ORIGIN_COLUMNS = ('origin_date_status', 'origin_from', 'origin_oldest', 'origin_anchors',
+                            'acquisition_dates_user_entry')
+
+
+def _origin_cells(position):
+    if position is None:
+        return ('', '', '', '', '')
+    anchors = position.get('origin_anchors') or []
+    return (position.get('origin_date_status'), iso_time(position.get('origin_newest_block_time')),
+            iso_time(position.get('origin_oldest_block_time')),
+            ' | '.join(f"{a['anchor_type']} {a['outpoint']} {iso_time(a['block_time']) or 'unknown'}" for a in anchors),
+            safe_text(' | '.join(f"#{a['acquisition_id']} {a['acquisition_date'] or ''}".strip()
+                                 for a in anchors if a['acquisition_id'] is not None)))
+
+
+def inventory_csv(report, origins=None):
+    """Exactly one row per outpoint, even with overlapping wallet matches.
+
+    ``origins`` maps an outpoint to its Inventory position (``origin_dates``)."""
+    origins = origins or {}
     columns = ('txid', 'vout', 'amount_sats', 'btc_amount', 'wallets', 'address',
                'script_pubkey', 'block_height', 'block_time', 'confirmations',
                'wallet_match', 'ownership_status', 'acquisition_provenance',
                'acquisition_ids', 'derivations', 'inventory_oldest_scan_at',
-               'inventory_refresh_required')
+               'inventory_refresh_required') + INVENTORY_ORIGIN_COLUMNS
     return render_csv(columns, (
         (u.txid, u.vout, u.amount_sats, btc(u.amount_sats),
          safe_text(' | '.join(sorted({m['wallet_label'] for m in u.wallet_matches}))),
@@ -99,6 +121,7 @@ def inventory_csv(report):
          ','.join(str(a) for a in u.acquisition_ids),
          safe_text(' | '.join(sorted({m['derivation_path'] for m in u.wallet_matches if m.get('derivation_path')}))),
          report.inventory.get('oldest_scan_at'), report.inventory.get('refresh_required'))
+        + _origin_cells(origins.get(u.outpoint))
         for u in report.utxos))
 
 

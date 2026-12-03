@@ -103,9 +103,11 @@ window.AcquisitionsPage = (function () {
   var CSV_BULLETS = [
     "Amount, address and block metadata are resolved from your local Bitcoin node",
     "Legacy bitcoin_address may replace vout; ambiguous matches require output selection",
+    "A broker column is accepted as source (a file with both columns is rejected)",
     "one CSV row = one Acquisition",
     "import runs in two steps: Preview (never writes anything), then Import the ready rows",
     "Source for all rows (optional) fills rows without their own source value",
+    "an existing Acquisition with an empty source gets the row's source; a set source is never overwritten",
   ];
 
   function csvTemplateText() {
@@ -159,7 +161,7 @@ window.AcquisitionsPage = (function () {
       '<label class="acq-import-default-source">Source for all rows ' +
       '<input type="text" id="acq-csv-default-source" placeholder="optional, e.g. exchange name" /></label>' +
       '<div class="hint">A non-empty <code>source</code> column value in the CSV takes precedence. ' +
-      'Existing Acquisitions are not changed.</div>' +
+      'Existing Acquisitions are not changed, except that an empty source is filled.</div>' +
       '<div class="acq-import-btns">' +
       '<input type="file" id="acq-csv-file" accept=".csv,text/csv" style="display:none">' +
       '<button class="btn" id="btn-acq-csv-file">Choose .csv file</button>' +
@@ -183,12 +185,17 @@ window.AcquisitionsPage = (function () {
     else if (status === "REVIEW_REQUIRED") cls += " chip-review";
     else if (status === "IMPORTED") cls += " chip-imported";
     else if (status === "IMPORT_FAILED") cls += " chip-failed";
-    return '<span class="' + cls + '">' + status + "</span>";
+    else if (status === "SOURCE_FILL" || status === "SOURCE_FILLED") cls += " chip-source-fill";
+    var label = status;
+    if (status === "SOURCE_FILL") label = "SOURCE FILL";
+    else if (status === "SOURCE_FILLED") label = "SOURCE FILLED";
+    return '<span class="' + cls + '">' + label + "</span>";
   }
 
   function summaryChip(kind, count) {
     var label = kind;
     if (kind === "review-required") label = "review required";
+    else if (kind === "source-fill") label = "source fill";
     return '<span class="chip chip-' + kind + '">' + count + " " + label + "</span>";
   }
 
@@ -206,11 +213,29 @@ window.AcquisitionsPage = (function () {
     return '<select class="acq-vout" data-line="' + row.line + '">' + opts + "</select>";
   }
 
+  // READY rows create an Acquisition; SOURCE_FILL rows only fill the empty
+  // source of an existing one (FIX-IMPORT-3). Both are preselected.
+  function isSelectable(row) {
+    return row.status === "READY" || row.status === "SOURCE_FILL";
+  }
+
+  // Informative only: an existing Acquisition keeps its set source.
+  function existingDetail(row) {
+    var text = "already exists (acq #" +
+      (row.existing_acquisition_id != null ? row.existing_acquisition_id : "?") + ")";
+    var existing = (row.existing_source || "").trim();
+    var csv = (row.source || "").trim();
+    if (existing && csv && existing !== csv) {
+      text += " · source stays " + Fmt.esc(existing) + " (CSV: " + Fmt.esc(csv) + ")";
+    }
+    return text;
+  }
+
   function readyLineNumbers(r) {
     var out = [];
     for (var i = 0; i < r.rows.length; i++) {
       var row = r.rows[i];
-      if (row.status === "READY" && !IMPORT_STATE.unchecked[row.line]) out.push(row.line);
+      if (isSelectable(row) && !IMPORT_STATE.unchecked[row.line]) out.push(row.line);
     }
     return out;
   }
@@ -218,7 +243,9 @@ window.AcquisitionsPage = (function () {
   function renderPreview(el, r) {
     var box = el.querySelector("#acq-csv-result");
     var html = '<div class="acq-preview-sum">' +
-      summaryChip("ready", r.ready) + summaryChip("duplicate", r.duplicates) +
+      summaryChip("ready", r.ready) +
+      (r.source_fills ? summaryChip("source-fill", r.source_fills) : "") +
+      summaryChip("duplicate", r.duplicates) +
       summaryChip("invalid", r.invalid) + summaryChip("review-required", r.review_required);
     if (r.ignored_columns && r.ignored_columns.length) {
       html += '<span class="chip chip-ignored">ignored: ' +
@@ -234,15 +261,21 @@ window.AcquisitionsPage = (function () {
       var row = r.rows[i];
       var include = "";
       var detail = "";
-      if (row.status === "READY") {
+      if (isSelectable(row)) {
         var check = IMPORT_STATE.unchecked[row.line] ? "" : "checked";
         include = '<label class="acq-include"><input type="checkbox" data-line="' +
           row.line + '" ' + check + "> include</label>";
+        if (row.status === "SOURCE_FILL") {
+          detail = "Existing – source will be filled: " + Fmt.esc(row.source || "") +
+            " (acq #" + (row.existing_acquisition_id != null ? row.existing_acquisition_id : "?") + ")";
+        }
       } else if (row.status === "REVIEW_REQUIRED") {
         include = voutSelect(row);
         detail = "ambiguous output – pick which vout to import";
       } else if (row.status === "DUPLICATE") {
-        detail = "already exists (acq #" +
+        detail = existingDetail(row);
+      } else if (row.status === "SOURCE_FILLED") {
+        detail = "source filled (acq #" +
           (row.existing_acquisition_id != null ? row.existing_acquisition_id : "?") + ")";
       } else if (row.status === "INVALID" || row.status === "IMPORT_FAILED") {
         detail = '<span class="acq-import-err">' + Fmt.esc(row.error || "") + "</span>";
@@ -266,7 +299,7 @@ window.AcquisitionsPage = (function () {
       '<button class="btn primary" id="btn-acq-csv-import-ready" style="display:none"' +
       ">Import ready rows (0)</button>" +
       '<button class="btn" id="btn-acq-csv-repreview" ' +
-      (r.ready + r.review_required ? "" : 'style="display:none"') +
+      (r.ready + r.review_required + (r.source_fills || 0) ? "" : 'style="display:none"') +
       ">Re-preview</button>" +
       "</div>";
     box.innerHTML = html;
@@ -310,7 +343,9 @@ window.AcquisitionsPage = (function () {
     var checks = box.querySelectorAll("input[type=checkbox]:checked");
     for (var i = 0; i < checks.length; i++) count++;
     if (list.length && count > list.length) count = list.length;
-    btn.textContent = "Import ready rows (" + count + ")";
+    // With source fills the batch is not only new Acquisitions (FIX-IMPORT-3).
+    var fills = box.querySelectorAll(".acq-preview-table .chip-source-fill").length;
+    btn.textContent = (fills ? "Import selected rows (" : "Import ready rows (") + count + ")";
     btn.style.display = count ? "" : "none";
   }
 
@@ -340,12 +375,18 @@ window.AcquisitionsPage = (function () {
     });
   }
 
+  function importSummaryText(r) {
+    return "<b>" + r.imported + "</b> imported · <b>" + (r.source_fills || 0) +
+      "</b> sources filled · <b>" + r.duplicates + "</b> unchanged · invalid <b>" + r.invalid +
+      "</b> · review required <b>" + r.review_required + "</b> · failed <b>" + r.failed + "</b>.";
+  }
+
   function renderImportResult(el, r) {
     var box = el.querySelector("#acq-csv-result");
     var cls = r.failed ? "warn" : "ok";
-    var note = "Imported <b>" + r.imported + "</b>, duplicates skipped <b>" + r.duplicates +
-      "</b>, invalid <b>" + r.invalid + "</b>, review required <b>" + r.review_required +
-      "</b>, failed <b>" + r.failed + "</b>.";
+    // FIX-IMPORT-3: filled sources are counted apart from new Acquisitions;
+    // "unchanged" are existing Acquisitions the import did not touch.
+    var note = importSummaryText(r);
     if (r.ignored_columns && r.ignored_columns.length) {
       note += " Unknown column(s) ignored: <b>" + Fmt.esc(r.ignored_columns.join(", ")) + "</b>.";
     }
@@ -2117,7 +2158,10 @@ window.AcquisitionsPage = (function () {
         return;
       }
       var containerEl = EXIT_EDITOR.containerEl;
+      // FEAT-EXIT-1: opened from the exit marks, the caller reloads its view.
+      var onSaved = EXIT_EDITOR.onSaved;
       closeExitEditor(containerEl);
+      if (onSaved) { onSaved(r); return; }
       loadList(containerEl);
       loadPositionCounts(containerEl);
     }).catch(function (err) {
@@ -2289,6 +2333,48 @@ window.AcquisitionsPage = (function () {
       editorEl.querySelector("#exit-acquisitions").innerHTML = '';
       setExitFeedback(editorEl, "error", Fmt.esc(err.message));
     });
+  }
+
+  // FEAT-EXIT-1: the same editor for exactly one spending transaction (from
+  // the exit marks): all inputs (FX-1), the outputs with their custody status,
+  // the user selects the exit output and optionally exchange and reference.
+  // Saving goes through the same Exit service call as above.
+  function openExitEditorForCandidate(containerEl, slotEl, candidate, opts) {
+    opts = opts || {};
+    closeExitEditor(containerEl);
+    closeDisposalEditor(containerEl);
+    var wrapper = document.createElement("div");
+    wrapper.innerHTML = exitEditorHtml();
+    slotEl.innerHTML = "";
+    slotEl.appendChild(wrapper.firstElementChild);
+    var editorEl = containerEl.querySelector("#exit-editor");
+    EXIT_EDITOR = { mode: "create", exitId: null, acqId: null, acq: null, containerEl: containerEl, el: editorEl,
+      candidates: [candidate], candidate: null, onSaved: opts.onSaved || null };
+    editorEl.querySelector("#exit-save").addEventListener("click", function () { saveExit(editorEl); });
+    editorEl.querySelector("#exit-cancel").addEventListener("click", function () { closeExitEditor(containerEl); });
+    showExitCandidate(editorEl, candidate);
+    if (opts.notice) setExitFeedback(editorEl, "warn", Fmt.esc(opts.notice));
+    return editorEl;
+  }
+
+  // FEAT-EXIT-1 bulk confirmation: the payload the editor would save for an
+  // unambiguous candidate (exactly one output not in own custody) with the
+  // editor's own proposed allocation and exit date. No new allocation rule.
+  function exitPayloadForCandidate(candidate, meta) {
+    meta = meta || {};
+    var vouts = (candidate.outputs || []).filter(function (o) { return o.possible_deposit; })
+      .map(function (o) { return o.vout; });
+    var allocations = computeExitAllocations(candidate, vouts);
+    var sources = [];
+    (candidate.inputs || []).forEach(function (inp, idx) {
+      if (!isExitSource(inp)) return;
+      sources.push({ acquisition_id: inp.acquisition_id, source_txid: inp.txid, source_vout: inp.vout,
+        disposed_sats: allocations[idx].disposed_sats, network_fee_sats: allocations[idx].network_fee_sats,
+        ownership_confirmed: false });
+    });
+    return { txid: candidate.txid, exit_date: candidate.suggested_exit_date, exit_time: null,
+      broker: meta.broker || null, reference: meta.reference || null, notes: null, sources: sources,
+      output_selection: vouts.map(function (v) { return { vout: v, is_exchange_deposit: true }; }) };
   }
 
   function openExitEditorForEdit(containerEl, acq, exit) {
@@ -2514,7 +2600,32 @@ window.AcquisitionsPage = (function () {
     // shown here. Internal trace/classification states such as
     // NEEDS_CLASSIFICATION are NOT rendered in this compact column - the badge
     // set is CURRENT/NEEDS REVIEW/PARTIAL/DISPOSED/TRACING.
-    return positionBadgeHtml(a);
+    return positionBadgeHtml(a) + exitStatusHtml(a);
+  }
+
+  // FEAT-EXIT-1: derived exit status, a separate dimension next to the
+  // position state. No amounts, no percentages; references to the Exits and
+  // the remaining own UTXOs only.
+  var EXIT_STATUS_LABELS = { IN_HOLDINGS: "In holdings", PARTIALLY_EXITED: "Partly exited",
+    FULLY_EXITED: "Fully exited", NOT_HELD_WITHOUT_EXIT: "Not held, no exit" };
+  function exitStatusHtml(a) {
+    var label = EXIT_STATUS_LABELS[a.exit_status];
+    if (!label) return "";
+    var refs = [];
+    var exits = (a.exchange_exits || []).map(function (x) { return "Exit #" + Fmt.esc(x.exit_id); });
+    if (exits.length && a.exit_status !== "IN_HOLDINGS") refs.push(exits.join(", "));
+    if (a.exit_status === "PARTIALLY_EXITED") {
+      var rest = ((a.descendant && a.descendant.verified_unspent_outpoints) || []).map(function (u) {
+        var op = u.txid + ":" + u.vout;
+        return '<button type="button" class="link-button exit-status-utxo" data-exit-status-utxo="' + Fmt.esc(op) + '">' +
+          Fmt.esc(Fmt.shortTxid(u.txid, 10) + ":" + u.vout) + "</button>";
+      });
+      if (rest.length) refs.push("remaining: " + rest.join(", "));
+    }
+    var title = a.exit_status === "NOT_HELD_WITHOUT_EXIT"
+      ? "No own UTXO of this origin left, but not every spend is recorded as an Exit. A spend is not a sale." : "";
+    return '<div class="exit-status exit-status-' + Fmt.esc(a.exit_status) + '"' + (title ? ' title="' + Fmt.esc(title) + '"' : "") +
+      '><small>' + Fmt.esc(label) + (refs.length ? " · " + refs.join(" · ") : "") + "</small></div>";
   }
 
   function exitAllocatedSats(a) {
@@ -2719,6 +2830,12 @@ window.AcquisitionsPage = (function () {
           if (acq) openExitEditor(el, acq, link.getAttribute("data-txid"));
         });
       });
+      rowEl.querySelectorAll("[data-exit-status-utxo]").forEach(function (b) {
+        b.addEventListener("click", function () {
+          var k = b.getAttribute("data-exit-status-utxo").split(":");
+          window.App.openOutpoint(k[0], Number(k[1]));
+        });
+      });
       rowEl.querySelectorAll(".open-spend-review").forEach(function (link) {
         link.addEventListener("click", function (ev) {
           ev.preventDefault();
@@ -2773,6 +2890,7 @@ window.AcquisitionsPage = (function () {
     membership: updateWalletPositions, downloadExport: downloadExport,
     renderFilters: function (el) { renderFilterTabs(el, positionCounts); },
     closeEditors: function (el) { closeExitEditor(el); closeDisposalEditor(el); },
+    openExitEditorForCandidate: openExitEditorForCandidate, exitPayloadForCandidate: exitPayloadForCandidate,
     canRecordExit: canRecordExit,
     closedViaUnattributedExit: closedViaUnattributedExit,
     refresh: function (el) { loadList(el); loadPositionCounts(el); } };

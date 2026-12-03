@@ -1,6 +1,8 @@
 """Generic Acquisition CSV: acquisition_date;txid;vout;source;reference;notes.
 
 TXID + bitcoin_address is accepted for local, ambiguity-safe VOUT resolution.
+``broker`` is accepted as an alias of ``source`` (FIX-IMPORT-3); a file with both
+columns is rejected like any other duplicate column.
 Preview and creation use the same service; no amounts are accepted as facts.
 """
 import csv
@@ -38,7 +40,7 @@ def parse_acquisition_csv(text: str) -> AcquisitionCsvParseResult:
     text = (text or "").lstrip("\ufeff")
     if not text.strip():
         return result
-    aliases = {"vout": "origin_vout", "bitcoin_address": "address"}
+    aliases = {"vout": "origin_vout", "bitcoin_address": "address", "broker": "source"}
     columns = set(ImportedRow.__dataclass_fields__) - {"line_number", "original", "error"}
     for delimiter in (";", ",", "\t"):
         try:
@@ -53,7 +55,9 @@ def parse_acquisition_csv(text: str) -> AcquisitionCsvParseResult:
         result.error = "CSV requires txid and vout (or bitcoin_address) columns."
         return result
     if len(names) != len(set(names)):
-        result.error = "Duplicate CSV columns are not supported."
+        clash = [c for c, name in zip(header, names) if names.count(name) > 1]
+        result.error = ("Duplicate CSV columns are not supported: " + ", ".join(clash) +
+                        " (vout = origin_vout, bitcoin_address = address, broker = source).")
         return result
     result.delimiter = delimiter
     result.header_columns = header

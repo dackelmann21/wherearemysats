@@ -92,9 +92,12 @@ analysis = BlockchainAnalysisWalker(
 # Long
 # spend-state walks never run on the request path; each job runs in a bounded
 # worker thread owning its own loop-bound Database/RPC/engine/walker.
+from backend.tracing.rerun import TraceRerunner  # noqa: E402
 from backend.worker import AnalysisWorker, recover_stale_analysis_jobs  # noqa: E402
 
 analysis_worker = AnalysisWorker(settings)
+# Re-run all traces (FIX-TRACE-1): own thread, own DB / RPC / engine.
+trace_rerunner = TraceRerunner(settings)
 
 # Reverse-mode address discovery (address -> candidate outpoints). Pure read,
 # no ownership evidence. The Electrs fallback is only used when Core has no
@@ -157,6 +160,7 @@ async def lifespan(_: FastAPI):
         await wallet_sessions().close()
         await address_scan_manager.close()
         analysis_worker.shutdown(wait=True)
+        trace_rerunner.shutdown(timeout=30)
         await electrs_client.close()
         await db.close()
         await rpc_client.close()
@@ -354,6 +358,11 @@ app.include_router(acquisitions_router)
 # routers, so they resolve identically from here.
 
 app.include_router(inventory_router)
+
+# Exit marks (FEAT-EXIT-1): mark current UTXOs for an exit, confirm the Exit
+# through the existing Exchange Exit service.
+from backend.api.exit_marks import router as exit_marks_router  # noqa: E402
+app.include_router(exit_marks_router)
 
 
 from backend.api.provenance import create_provenance_router

@@ -920,6 +920,8 @@ class WalletScanRequest(BaseModel):
     start_height: Optional[int] = Field(default=None, ge=0)
     end_height: Optional[int] = Field(default=None, ge=0)
     scan_mode: Literal["auto", "scanblocks", "scantxoutset"] = "auto"
+    # FEAT-ADDR-1: unused addresses stored per branch (default 20, at most 200).
+    reserve_size: int = Field(default=20, ge=1, le=200)
 
 
 class WalletScanConfirmation(BaseModel):
@@ -1147,6 +1149,9 @@ class Acquisition(BaseModel):
     # Derived position state + disposal summary (v0.10.0
     # ACQUISITION_REVIEW_AND_DISPOSALS_V1): never persisted on the row.
     position_state: str = "NEEDS_REVIEW"
+    # FEAT-EXIT-1: derived exit status (IN_HOLDINGS / PARTIALLY_EXITED /
+    # FULLY_EXITED / NOT_HELD_WITHOUT_EXIT / UNAVAILABLE), never persisted.
+    exit_status: str = "UNAVAILABLE"
     allocated_sats: int = 0
     disposal_count: int = 0
     disposals: list["AcquisitionDisposalSummary"] = Field(default_factory=list)
@@ -1565,6 +1570,14 @@ class AcquisitionImportRowStatus(str):
                          set). Behaves exactly like a manual Acquisition.
       IMPORT_FAILED    - a READY row could not be created (RPC/edge case);
                          ``error`` explains why (other rows still imported).
+
+    FIX-IMPORT-3 (owner decision 2026-12-02): an existing Acquisition with an
+    empty source is the only change an import makes to existing records.
+      SOURCE_FILL      - preview: an Acquisition exists for the exact origin,
+                         its source is empty and the row (CSV column or
+                         "Source for all rows") carries one. Selectable.
+      SOURCE_FILLED    - import: only that Acquisition's source was written.
+    A set source is never overwritten; such rows stay DUPLICATE (unchanged).
     """
 
     READY = "READY"
@@ -1573,6 +1586,8 @@ class AcquisitionImportRowStatus(str):
     REVIEW_REQUIRED = "REVIEW_REQUIRED"
     IMPORTED = "IMPORTED"
     IMPORT_FAILED = "IMPORT_FAILED"
+    SOURCE_FILL = "SOURCE_FILL"
+    SOURCE_FILLED = "SOURCE_FILLED"
 
 
 class AcquisitionImportRequest(BaseModel):
@@ -1625,6 +1640,9 @@ class AcquisitionImportRowResult(BaseModel):
     # DUPLICATE: the existing record that already owns this origin.
     existing_acquisition_id: Optional[int] = None
     existing_acquisition_date: Optional[str] = None
+    # DUPLICATE / SOURCE_FILL / SOURCE_FILLED: the existing record's source
+    # (informative; a set source is never overwritten, FIX-IMPORT-3).
+    existing_source: Optional[str] = None
     # IMPORTED: the created record + its linked forward trace.
     acquisition_id: Optional[int] = None
     trace_id: Optional[int] = None
@@ -1638,6 +1656,10 @@ class AcquisitionImportResult(BaseModel):
     invalid: int
     review_required: int
     failed: int = 0
+    # FIX-IMPORT-3: existing Acquisitions whose empty source is (preview: will
+    # be) filled. Counted separately from new Acquisitions and from
+    # ``duplicates`` (existing, unchanged).
+    source_fills: int = 0
     delimiter: str = ""
     header_columns: List[str] = Field(default_factory=list)
     # CSV header columns that are NOT part of the official CSV format. They are

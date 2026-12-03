@@ -429,6 +429,28 @@ async def delete_all_traces() -> Response:
     return Response(status_code=204)
 
 
+@router.post("/api/traces/rerun-all", status_code=202)
+async def rerun_all_traces() -> dict[str, Any]:
+    """Recompute every saved trace in the background (FIX-TRACE-1).
+
+    Returns at once (202); ``GET /api/traces/rerun-all`` reports progress and
+    the final summary. 409 while a run is already in progress.
+    """
+    srv = state()
+    traces = sorted(await srv.db.list_traces(), key=lambda t: t.id)
+    started = srv.trace_rerunner.start([(t.id, t.name or f"Trace #{t.id}") for t in traces])
+    if started is None:
+        raise HTTPException(status_code=409, detail="A re-run of all traces is already in progress.")
+    return started
+
+
+@router.get("/api/traces/rerun-all")
+async def rerun_all_traces_state(response: Response) -> dict[str, Any]:
+    """State of the current or last re-run (in memory; IDLE after a restart)."""
+    response.headers["Cache-Control"] = "no-store"
+    return state().trace_rerunner.state()
+
+
 @router.get("/api/traces/{trace_id}", response_model=FullTrace)
 async def get_trace(trace_id: int, response: Response) -> FullTrace:
     srv = state()

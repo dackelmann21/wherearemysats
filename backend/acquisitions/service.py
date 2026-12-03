@@ -160,6 +160,33 @@ def derive_position_state(origin_amount_sats, allocated_sats, acq_status, trace_
     return PositionState.NEEDS_REVIEW
 
 
+def derive_exit_status(row, position_state, descendant, exits):
+    """Exit status of an Acquisition (FEAT-EXIT-1), computed, never stored.
+
+    A separate dimension next to ``position_state``, without amounts. It reuses
+    the descendant evaluation behind ``position_state`` (current evidence-backed
+    own endpoints, ``fully_exited``) and the Exits linked to the Acquisition
+    (attributed or FX-2 unattributed source rows):
+
+    * IN_HOLDINGS           - current own endpoints, no Exit;
+    * PARTIALLY_EXITED      - at least one Exit and still own endpoints;
+    * FULLY_EXITED          - no own endpoint left, every spend explained, Exits;
+    * NOT_HELD_WITHOUT_EXIT - no own endpoint left, not every spend an Exit
+                              (``SPENT != SOLD``);
+    * UNAVAILABLE           - no trace yet, tracing, or spends not verifiable.
+    """
+    if (row.get("trace_id") is None or descendant is None
+            or position_state == PositionState.TRACING):
+        return "UNAVAILABLE"
+    if descendant.unspent_terminal_count > 0:
+        return "PARTIALLY_EXITED" if exits else "IN_HOLDINGS"
+    if descendant.spend_unknown:
+        return "UNAVAILABLE"
+    if exits and descendant.fully_exited:
+        return "FULLY_EXITED"
+    return "NOT_HELD_WITHOUT_EXIT"
+
+
 def position_state_from_row(row, allocated_sats, descendant):
     return derive_position_state(row["origin_amount_sats"], allocated_sats,
                                  row.get("status"), row.get("trace_status"), descendant)
@@ -199,7 +226,8 @@ async def preview_acquisition(db, engine, payload: AcquisitionCreate) -> dict:
     return dict(status="DUPLICATE" if existing else "READY", **metadata, **origin,
                 btc_amount=_fmt_decimal(Decimal(origin["origin_amount_sats"]) / _BTC_SATS),
                 existing_acquisition_id=existing["id"] if existing else None,
-                existing_acquisition_date=existing["acquisition_date"] if existing else None)
+                existing_acquisition_date=existing["acquisition_date"] if existing else None,
+                existing_source=existing["source"] if existing else None)
 
 
 async def _row_to_acquisition(db, engine, row, warn=None, context=None) -> Acquisition:
@@ -219,8 +247,10 @@ async def _row_to_acquisition(db, engine, row, warn=None, context=None) -> Acqui
         verified=bool(e.get("verified")), disposal_id=e.get("disposal_id"),
         unattributed_inputs=int(e.get("unattributed_inputs") or 0),
     ) for e in await db.get_acquisition_exchange_exits(row["id"])]
+    position_state = position_state_from_row(row, allocated, descendant)
     return Acquisition(**row, descendant=descendant, warning=warn,
-        position_state=position_state_from_row(row, allocated, descendant), allocated_sats=allocated,
+        position_state=position_state, exit_status=derive_exit_status(row, position_state, descendant, exits),
+        allocated_sats=allocated,
         disposals=disposals, disposal_count=len(disposals), exchange_exits=exits, exchange_exit_count=len(exits))
 
 

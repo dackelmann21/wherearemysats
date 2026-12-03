@@ -24,7 +24,13 @@ releases. Read the release notes before every update and keep backups.
   material, for example when a bank or an exchange asks where coins came from.
 - **Wallet inventory and coverage.** Import your addresses or scan an extended public
   key (xpub/ypub/zpub) once, see your current UTXOs and how many of them are covered
-  by documented acquisitions, and which still need review.
+  by documented acquisitions, and which still need review. The key is not stored; a
+  finite reserve of future addresses is, so a recheck also finds new change, and WAMS
+  tells you when the reserve runs out ("xpub refresh required").
+- **Mark, sell, confirm.** Sort your UTXOs by the date of their documented origins,
+  mark the ones you want to sell, select exactly these coins in your own wallet, and
+  after the next recheck confirm the exit. WAMS does not detect exchange addresses: a
+  spend is recorded as an exit only when you confirm it.
 - **Origins without a purchase.** Coins that entered self-custody without an
   acquisition record (for example a payout or a gift) can be documented as
   "No acquisition (verified)" with a note.

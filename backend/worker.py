@@ -222,26 +222,31 @@ class AnalysisWorker:
     def _build_walker(self, engine: TraceEngine, trace_mode: str | None) -> BlockchainAnalysisWalker:
         if self._walker_factory is not None:
             return self._walker_factory(engine)
-        if trace_mode == TraceMode.REVERSE_PROVENANCE:
-            return ReverseProvenanceWalker(
-                engine,
-                max_hops=self.settings.reverse_provenance_max_hops,
-                max_transactions=self.settings.reverse_provenance_max_transactions,
-                max_outpoints=self.settings.reverse_provenance_max_outpoints,
-            )
-        if trace_mode == TraceMode.BLOCKCHAIN_ANALYSIS_REVERSE:
-            return ReverseBlockchainAnalysisWalker(
-                engine,
-                max_hops=self.settings.analysis_max_hops,
-                max_transactions=self.settings.analysis_max_transactions,
-                max_outpoints=self.settings.analysis_max_outpoints,
-            )
-        return BlockchainAnalysisWalker(
+        return build_walker(self.settings, engine, trace_mode)
+
+
+def build_walker(settings: Settings, engine: TraceEngine, trace_mode: str | None) -> BlockchainAnalysisWalker:
+    """The background walker for an analysis trace mode, with the configured limits."""
+    if trace_mode == TraceMode.REVERSE_PROVENANCE:
+        return ReverseProvenanceWalker(
             engine,
-            max_hops=self.settings.analysis_max_hops,
-            max_transactions=self.settings.analysis_max_transactions,
-            max_outpoints=self.settings.analysis_max_outpoints,
+            max_hops=settings.reverse_provenance_max_hops,
+            max_transactions=settings.reverse_provenance_max_transactions,
+            max_outpoints=settings.reverse_provenance_max_outpoints,
         )
+    if trace_mode == TraceMode.BLOCKCHAIN_ANALYSIS_REVERSE:
+        return ReverseBlockchainAnalysisWalker(
+            engine,
+            max_hops=settings.analysis_max_hops,
+            max_transactions=settings.analysis_max_transactions,
+            max_outpoints=settings.analysis_max_outpoints,
+        )
+    return BlockchainAnalysisWalker(
+        engine,
+        max_hops=settings.analysis_max_hops,
+        max_transactions=settings.analysis_max_transactions,
+        max_outpoints=settings.analysis_max_outpoints,
+    )
 
 
 async def recover_stale_analysis_jobs(db: Database) -> int:

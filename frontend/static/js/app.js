@@ -55,6 +55,8 @@ window.App = (function () {
     if (name === "status") window.StatusPage.render(el);
     if (name === "node-settings") window.NodeSettingsPage.render(el);
     if (name === "trace") window.TraceView.render(el, arg);
+    // FEAT-ADDR-1: permanent "xpub refresh required" banner, on every page.
+    if (window.AddressReserve) window.AddressReserve.refreshBanner();
     window.scrollTo(0, 0);
   }
 
@@ -306,12 +308,7 @@ window.App = (function () {
         openTransaction(el.dataset.stxid);
       });
     });
-    modalEl.querySelectorAll("[data-copy]").forEach(function (el) {
-      el.addEventListener("click", function (ev) {
-        ev.stopPropagation();
-        try { navigator.clipboard.writeText(el.dataset.copy); } catch (e) { /* clipboard unavailable */ }
-      });
-    });
+    Fmt.bindCopy(modalEl);
     modalEl.querySelectorAll(".more-traces").forEach(function (el) {
       el.addEventListener("click", function (ev) { ev.stopPropagation(); });
     });
@@ -377,9 +374,8 @@ window.App = (function () {
   // detail flow exposes every exact input UTXO, its sats/address/ownership and
   // its role (LINEAGE_INPUT / CO_INPUT / KNOWN_TRACE_INPUT) without opening
   // the graph node.
-  function copyBtn(value, what) {
-    return value ? ' <button type="button" class="copy-btn" data-copy="' + Fmt.esc(value) + '" title="Copy ' + what + '" aria-label="Copy ' + what + '">⧉</button>' : "";
-  }
+  // FIX-UI-10: one copy button and one copy logic for all views (format.js).
+  function copyBtn(value, what) { return Fmt.copyBtn(value, what); }
 
   function mergeTraceCell(ids) {
     const parts = Fmt.splitTraceChips(ids, 3);
@@ -568,10 +564,44 @@ window.App = (function () {
         if (comment) comment.value = detail.origin_resolution.comment || '';
         const sourceBox = target.querySelector('[data-anchor-source]');
         if (sourceBox) mountAnchorSource(sourceBox);
+        target.querySelectorAll('[data-origin-open]').forEach(function (button) {
+          button.addEventListener('click', function () {
+            const k = button.dataset.originOpen.split(':');
+            openOutpoint(k[0], Number(k[1]), ctx);
+          });
+        });
         target.querySelectorAll('[data-origin-action]').forEach(function (button) {
           button.addEventListener('click', function () {
-            button.disabled = true;
             const action = button.dataset.originAction;
+            // FIX-ORIGIN-1: the ownership choice uses the existing Ownership actions
+            // (same rules and confirmations as the Ownership panel).
+            if (action === 'not-mine' || action === 'mine') {
+              const own = modalEl.querySelector('[data-own-act="' + (action === 'mine' ? 'owned' : 'external') + '"]');
+              if (own) { own.scrollIntoView({ block: 'center' }); own.click(); }
+              else target.querySelector('[data-origin-feedback]').textContent = 'Use the Ownership panel above.';
+              return;
+            }
+            button.disabled = true;
+            if (action === 'not-mine-no-acquisition' || action === 'move-entry') {
+              const payload = {};
+              if (action === 'not-mine-no-acquisition') {
+                payload.comment = target.querySelector('[data-entry-comment]').value.trim() || null;
+                payload.source = target.querySelector('[data-entry-source]').value.trim() || null;
+              }
+              API.entryResolution(out.txid, out.vout, payload).then(function (result) {
+                if (window.InventoryPage) window.InventoryPage.reload();
+                if (window.ProvenancePage) window.ProvenancePage.reload();
+                if (window.ReportsPage) window.ReportsPage.reload();
+                if (!target.isConnected) return;
+                const k = result.entry_outpoint.split(':');
+                ownershipNotice = { key: result.entry_outpoint, text: (result.moved ? 'Decision moved' : 'No-Acquisition decision recorded') +
+                  ' here, at the entry into your own custody. ' + result.origin_outpoint + ' is marked as not yours (EXTERNAL).' };
+                openOutpoint(k[0], Number(k[1]), ctx);
+              }).catch(function (err) {
+                if (target.isConnected) { button.disabled = false; target.querySelector('[data-origin-feedback]').textContent = err.message; }
+              });
+              return;
+            }
             if (action === 'view-acquisition') {
               API.getAcquisition(detail.origin_resolution.acquisition_id).then(function (a) {
                 if (!target.isConnected) return;
@@ -623,14 +653,23 @@ window.App = (function () {
         input.value = anchor.source || '';
         const button = box.querySelector('[data-anchor-source-save]');
         button.addEventListener('click', function () {
+          // FIX-IMPORT-3: an empty field clears a stored source (PATCH null);
+          // with nothing stored there is nothing to save. The message says which.
+          const value = input.value.trim() || null;
+          const had = !!(anchor.source || '').trim();
+          if (!value && !had) {
+            input.value = '';
+            feedback.textContent = 'No source entered. Nothing saved.';
+            return;
+          }
           button.disabled = true;
-          feedback.textContent = 'Saving source…';
-          API.provenanceAnchorEdit(out.txid, out.vout, { revision: anchor.revision, source: input.value.trim() || null }).then(function (saved) {
+          feedback.textContent = value ? 'Saving source…' : 'Clearing source…';
+          API.provenanceAnchorEdit(out.txid, out.vout, { revision: anchor.revision, source: value }).then(function (saved) {
             if (!box.isConnected) return;
             anchor = saved;
             input.value = saved.source || '';
             button.disabled = false;
-            feedback.textContent = 'Source saved.';
+            feedback.textContent = saved.source ? 'Source saved.' : 'Source cleared.';
             if (window.ProvenancePage) window.ProvenancePage.reload();
             if (window.ReportsPage) window.ReportsPage.reload();
           }).catch(function (err) {
@@ -692,19 +731,82 @@ window.App = (function () {
         '<button class="btn small" data-origin-action="view-acquisition">View Acquisition</button>';
     } else if (r.type === 'NO_ACQUISITION') {
       html = '<h3>No Acquisition · Reviewed</h3><p>No documented Acquisition is required for this origin.</p>';
+    } else if (detail.ownership_question) {
+      html = '<h3>Unresolved Origin · ownership first</h3>' +
+        '<p>This output is not established as yours. Decide ownership first: a No-Acquisition origin is recorded ' +
+        'where the coins enter your own custody, as an Acquisition is.</p>';
     } else {
       html = '<h3>' + (detail.can_resolve_no_acquisition ? 'Unresolved Origin' : 'Lineage origins') + '</h3>' +
         '<p>No exact Acquisition anchor or explicit review decision is recorded at this output.</p>';
     }
+    html += originPlacementHtml(detail);
+    const foreign = detail.anchor_on_foreign_output;
     if (detail.can_resolve_no_acquisition || r.type === 'NO_ACQUISITION') {
       html += '<p class="hint">This decision applies only to this exact origin. It is not ownership evidence, external classification or a Disposal.</p>' +
-        '<label>Comment (optional)<textarea data-origin-comment maxlength="4000"></textarea></label>' +
-        '<button class="btn small" data-origin-action="save">' + (r.type === 'NO_ACQUISITION' ? 'Save resolution' : 'Mark as No Acquisition') + '</button> ' +
+        (foreign ? '' : '<label>Comment (optional)<textarea data-origin-comment maxlength="4000"></textarea></label>' +
+          '<button class="btn small" data-origin-action="save">' + (r.type === 'NO_ACQUISITION' ? 'Save resolution' : 'Mark as No Acquisition') + '</button> ') +
         (r.type === 'NO_ACQUISITION' ? '<button class="btn small" data-origin-action="remove">Remove resolution</button>' +
-          '<div data-anchor-source>Loading source…</div>' : '');
+          (foreign ? '' : '<div data-anchor-source>Loading source…</div>') : '');
     }
     html += '<div data-lineage-review></div>';
     return html + '<p data-origin-feedback aria-live="polite"></p>';
+  }
+
+  // FIX-ORIGIN-1: an origin on an output that is not owned is an ownership
+  // question; its No-Acquisition decision belongs on the own receiving output.
+  function originPlacementHtml(detail) {
+    const p = detail.origin_placement;
+    if (!p) return '';
+    const entry = p.entry_outpoint;
+    const entryLink = entry ? '<button class="btn small" data-origin-open="' + Fmt.esc(entry) + '" title="' + Fmt.esc(entry) + '">' +
+      Fmt.esc(Fmt.shortTxid(p.entry_txid, 10) + ':' + p.entry_vout) + '</button>' : '';
+    // A batch payout: every further foreign input of the spending transaction becomes EXTERNAL too.
+    const others = (p.foreign_inputs || []).filter(function (f) { return f.outpoint !== p.outpoint; });
+    const batch = entry && others.length ? '<p class="hint" data-origin-batch-inputs>The spending transaction has ' +
+      others.length + ' further foreign input' + (others.length === 1 ? '' : 's') + '; ' +
+      (others.length === 1 ? 'it is' : 'they are') + ' marked as not yours as well: ' +
+      others.map(function (f) { return '<code title="' + Fmt.esc(f.outpoint) + '">' +
+        Fmt.esc(Fmt.shortTxid(f.txid, 10) + ':' + f.vout) + '</code>'; }).join(', ') + '.</p>' : '';
+    // FIX-UI-12: the spending transaction pays only own outputs, so it looks like a
+    // consolidation of own coins. A hint before "Not mine" only; the actions stay unchanged.
+    const consolidation = p.all_outputs_own ? '<div class="alert warn" data-origin-consolidation-hint>' +
+      'All outputs of this transaction go to your own wallets. This looks like a consolidation of your own coins ' +
+      '\u2014 the inputs may be your addresses too. Consider adding the wallet instead of marking them as not mine.</div>' : '';
+    const twoSteps = '<p class="hint" data-origin-two-steps>' + Fmt.esc(p.reason || '') +
+      ' Use two steps: mark this output as not yours, then review the receiving output.</p>';
+    const combined = entry ? '<div class="panel" data-origin-combined><h4>Not mine → No acquisition at the receiving output ' + entryLink + '</h4>' +
+      '<label>Comment (optional)<textarea data-entry-comment maxlength="4000"></textarea></label>' +
+      '<label>Source (user-provided, optional)<input type="text" data-entry-source maxlength="200"></label>' +
+      '<button class="btn small" data-origin-action="not-mine-no-acquisition">Not mine → No acquisition at receiving output</button>' +
+      '<p class="hint">One step: marks this output as not yours (EXTERNAL) and records the decision at your receiving output.</p>' + batch + '</div>' : '';
+    if (detail.anchor_on_foreign_output) {
+      return '<div class="alert warn" data-origin-foreign>This No-Acquisition decision lies on an output that is not yours. ' +
+        'The anchor belongs on the entry into your own custody.' +
+        (entry ? '<p>Entry output: ' + entryLink + '</p>' +
+          '<button class="btn small" data-origin-action="move-entry">Move to entry output</button>' +
+          '<p class="hint">Marks this output as not yours (EXTERNAL) and moves the decision with its comment and source.</p>' + batch
+          : '<p class="hint">' + Fmt.esc(p.reason || '') + ' No unique entry output; nothing can be moved automatically.</p>') +
+        '</div>';
+    }
+    if (detail.ownership_question) {
+      return '<div class="origin-ownership-choice" data-origin-ownership-choice>' + consolidation +
+        '<p class="hint">' + Fmt.esc(OWNED_SCOPE_HINT) + '</p>' +
+        '<div class="cust-actions">' +
+        '<button class="btn small" data-origin-action="not-mine">Not my output: record origin at my receiving output</button> ' +
+        '<button class="btn small" data-origin-action="mine">This is my output</button></div>' +
+        (entry ? combined : twoSteps) +
+        '</div>';
+    }
+    if (p.ownership_status === 'EXTERNAL' && !detail.can_resolve_no_acquisition) {
+      // Batch payout with further inputs still UNKNOWN: the origin moves only once all are not yours.
+      if (entry && others.some(function (f) { return f.ownership_status !== 'EXTERNAL'; })) {
+        return '<div data-origin-batch-pending><p>Not your output. Further inputs of the spending transaction are ' +
+          'not yet marked as not yours.</p>' + consolidation + combined + '</div>';
+      }
+      return '<p data-origin-moved>Not your output. ' + (entry ? 'The origin is recorded at your receiving output ' + entryLink + '.'
+        : Fmt.esc(p.reason || '')) + '</p>';
+    }
+    return '';
   }
 
   function analysisFollowSectionHtml(ctx, out) {

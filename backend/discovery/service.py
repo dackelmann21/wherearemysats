@@ -58,6 +58,10 @@ logger = logging.getLogger("lineage.discovery")
 # Kept out of the API surface: the operational knobs below are deliberately
 # conservative so a mistake cannot cause an unbounded scan.
 _DEFAULT_GAP_LIMIT = 20
+# Address reserve (FEAT-ADDR-1): unused addresses per branch stored after the
+# highest used index so a recheck can see new activity without the key.
+DEFAULT_RESERVE_SIZE = 20
+MAX_RESERVE_SIZE = 200
 _MAX_DERIVED_ADDRESSES = 2000
 _MAX_SCAN_PASSES = 12
 
@@ -88,6 +92,7 @@ class DiscoveryConfig:
         start_height: Optional[int] = None,
         end_height: Optional[int] = None,
         scan_mode: str = "auto",
+        reserve_size: int = DEFAULT_RESERVE_SIZE,
     ):
         self.key = (key or "").strip()
         self.wallet_name = (wallet_name or "discovery").strip()
@@ -99,6 +104,7 @@ class DiscoveryConfig:
         self.start_height = start_height
         self.end_height = end_height
         self.scan_mode = (scan_mode or "auto").lower()
+        self.reserve_size = min(MAX_RESERVE_SIZE, max(1, int(reserve_size or DEFAULT_RESERVE_SIZE)))
 
 
 def redact_key(raw: str, key_type: str = "") -> str:
@@ -346,7 +352,14 @@ class WalletDiscovery:
                 "confirmations": raw.get("confirmations"), "vsize": raw.get("vsize"),
                 "output_total_sats": sum(sats(o["value"]) for o in raw["vout"])}
 
-    async def inventory_snapshot(self, facts, addresses, height, bestblock, mode):
+    async def inventory_snapshot(self, facts, addresses, height, bestblock, mode, *, complete):
+        """Saved-inventory snapshot of ``addresses``.
+
+        ``complete`` states that ``facts`` hold every output these addresses
+        received up to ``height`` (a UTXO-set scan, or a block scan from
+        height 0 to the tip). Only a complete snapshot may replace an
+        address's saved inventory; a height-range snapshot only adds
+        (FIX-IMPORT-2)."""
         addresses = set(addresses)
         outputs = {}
         for tx in facts:
@@ -371,7 +384,7 @@ class WalletDiscovery:
         if await self.rpc.get_block_hash(height) != bestblock:
             raise DiscoveryError("The scanned chain changed. Refresh again.")
         return {"transactions": facts, "outputs": list(outputs.values()),
-                "height": height, "bestblock": bestblock, "mode": mode,
+                "height": height, "bestblock": bestblock, "mode": mode, "complete": bool(complete),
                 "observed_at": datetime.now(timezone.utc).isoformat()}
 
     async def _scan_with_scanblocks(
@@ -518,6 +531,7 @@ class WalletDiscovery:
             key=lambda r: (r["branch_index"], r["address_index"]),
         )
         meta["transactions"] = list(facts.values())
+        meta["last_used"] = list(last_used)
         return ordered, meta, warnings
 
     @staticmethod
@@ -581,7 +595,7 @@ class WalletDiscovery:
     async def _scan(self, config):
         plan = self.build_plan(config)
         xk = parse_extended_public_key(config.key)
-        start, stop, _ = await self._resolve_range(config)
+        start, stop, tip = await self._resolve_range(config)
         anchor = await self.rpc.get_block_hash(stop)
         plan.start_height, plan.end_height = start, stop
         mode = self._scan_mode(config, plan)
@@ -626,12 +640,31 @@ class WalletDiscovery:
         matched = await self._annotate_existing(matched)
         height = meta.pop("inventory_height", stop)
         bestblock = meta.pop("inventory_bestblock", None) or anchor
+        # A UTXO-set scan ignores the height range; a block scan is complete
+        # only from height 0 to the tip it resolved (FIX-IMPORT-2).
+        complete = plan.scan_mode == "scantxoutset" or (start == 0 and stop == tip)
         meta["inventory"] = await self.inventory_snapshot(
             meta.pop("transactions", []), [m["address"] for m in matched],
-            height, bestblock, plan.scan_mode)
+            height, bestblock, plan.scan_mode, complete=complete)
         for item in matched:
             item.pop("_first_at", None)
+        meta["reserve"] = self._reserve(xk, plan, meta.pop("last_used"), config.reserve_size)
         return plan, matched, meta, warnings
+
+    @staticmethod
+    def _reserve(xk, plan, last_used, size):
+        """The next ``size`` unused addresses per branch after the highest used
+        index (FEAT-ADDR-1). Derived here, while the key is in memory; only the
+        addresses, paths and indexes leave this method, never the key."""
+        addresses = []
+        for branch in (0, 1):
+            for index in range(last_used[branch] + 1, last_used[branch] + 1 + size):
+                addresses.append({
+                    "address": xk.derive_address(branch, index, plan.script_type, plan.network),
+                    "branch_index": branch, "address_index": index,
+                    "derivation_path": f"{plan.account_path}/{branch}/{index}",
+                })
+        return {"size": size, "used_index": list(last_used), "addresses": addresses}
 
     async def _scan_with_utxo(
         self, xk: ExtendedPublicKey, plan: DiscoveryPlan
@@ -717,6 +750,7 @@ class WalletDiscovery:
             "inventory_height": result["height"],
             "inventory_bestblock": result["bestblock"],
             "limited": any("cap reached" in w for w in warnings),
+            "last_used": list(last_used),
         }
         return ordered, meta, warnings
 

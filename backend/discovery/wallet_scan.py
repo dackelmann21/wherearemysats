@@ -172,7 +172,13 @@ class WalletScanSessions:
                 "network": plan.network, "script_type": plan.script_type, "scan_mode": plan.scan_mode,
                 "start_height": plan.start_height, "stop_height": plan.end_height,
                 "gap_limit": plan.gap_limit, "warnings": list(plan.warnings),
-                "matched": copy.deepcopy(matches), **{k: v for k, v in meta.items() if k != "inventory"}}
+                "matched": copy.deepcopy(matches),
+                **{k: v for k, v in meta.items() if k not in ("inventory", "reserve")}}
+            reserve = meta.get("reserve")
+            if reserve:
+                # Range only; the reserve addresses themselves stay server-side.
+                view["review"]["reserve"] = {"size": reserve["size"], **{
+                    f"branch{b}_from": reserve["used_index"][b] + 1 for b in (0, 1)}}
             for branch in (0, 1):
                 items = [m for m in matches if m["branch_index"] == branch]
                 view["review"][f"branch{branch}_found"] = len(items)
