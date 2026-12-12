@@ -147,6 +147,19 @@ wams.example {
   the database or a backup can therefore see up to *N* future addresses per branch of
   each discovered wallet, in addition to the used ones. They cannot derive any address
   beyond the reserve: the extended public key is still not stored.
+- **Activity log.** The database also holds the activity log: every data change and
+  background run with time, action, object (TXIDs, outpoints, addresses, IDs, wallet names)
+  and old and new values, including sources and references. It never holds extended public
+  keys or descriptors (not even shortened), RPC usernames or passwords (a node settings
+  change records only host, port, network, TLS and "credentials changed"), or the text of
+  notes and comments ("note changed" only). Single entries cannot be changed or
+  deleted, and nothing deletes entries automatically, so the log keeps addresses and values
+  of records you deleted later. You can clear it yourself on the Activity page ("Clear
+  log…": all entries or entries before a date); the removed content is overwritten in the
+  database file, and one entry records the clearing. Backups and VM snapshots taken before
+  that still contain the removed entries.
+- **Address reuse checks.** For addresses you check on the node, the database holds the
+  number of receiving transactions and the block height of the check.
 - **Backups and VM snapshots contain all of this, including the RPC password.** Store
   them encrypted and never in Git, chat tools or issue trackers. See
   [INSTALL.md, Backup and restore](INSTALL.md#backup-and-restore).

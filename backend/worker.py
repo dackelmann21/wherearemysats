@@ -22,6 +22,8 @@ import logging
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
 
+from backend import activity_log as activity
+from backend import run_gate
 from backend.config import Settings
 from backend.models.schemas import TraceMode
 from backend.persistence.database import Database
@@ -130,12 +132,16 @@ class AnalysisWorker:
         operation: str,
         follow_target: tuple[str, int] | None,
     ) -> None:
+        # FEAT-LOG-2b: a queued job waits while the activity log is cleared.
+        token = run_gate.wait_and_enter(run_gate.ANALYSIS_JOB)
         try:
             asyncio.run(
                 self._run_job_async(job_id, trace_id, operation, follow_target)
             )
         except Exception:  # pragma: no cover - defensive only
             logger.exception("analysis worker crashed while running job %d", job_id)
+        finally:
+            run_gate.leave(token)
 
     async def _run_job_async(
         self,
@@ -160,6 +166,9 @@ class AnalysisWorker:
 
             await db.update_analysis_job_state(job_id, "RUNNING")
             logger.info("analysis job %d running trace=%d operation=%s", job_id, trace_id, operation)
+            await activity.job_started(db, "ANALYSIS_JOB_RUN", f"Analysis job #{job_id} ({operation.lower()}) "
+                                       f"started for trace #{trace_id}", "TRACE", str(trace_id),
+                                       {"job_id": job_id, "operation": operation})
 
             async def on_progress(transactions: int, outpoints: int, hop: int) -> None:
                 await db.update_analysis_job_progress(job_id, transactions, outpoints, hop)
@@ -185,7 +194,13 @@ class AnalysisWorker:
                 await db.set_analysis_job_unresolved_count(
                     job_id, len(set(walk["unresolved"]))
                 )
-            if walk.get("ending_condition", "").endswith("LIMIT_REACHED"):
+            limited = walk.get("ending_condition", "").endswith("LIMIT_REACHED")
+            await activity.job_finished(
+                db, "ANALYSIS_JOB_RUN",
+                f"Analysis job #{job_id} ({operation.lower()}) for trace #{trace_id} "
+                + ("stopped at its limit" if limited else "complete"), True, "TRACE", str(trace_id),
+                {"job_id": job_id, "operation": operation, "state": "LIMIT_REACHED" if limited else "COMPLETE"})
+            if limited:
                 await db.update_analysis_job_state(job_id, "LIMIT_REACHED")
                 logger.info(
                     "analysis job %d limit_reached trace=%d reason=%r",
@@ -206,6 +221,10 @@ class AnalysisWorker:
             await db.update_analysis_job_state(
                 job_id, "FAILED", error_summary=sanitize_error_message(exc)
             )
+            await activity.job_finished(
+                db, "ANALYSIS_JOB_RUN", f"Analysis job #{job_id} ({operation.lower()}) for trace "
+                f"#{trace_id} failed: {sanitize_error_message(exc)}", False, "TRACE", str(trace_id),
+                {"job_id": job_id, "operation": operation, "state": "FAILED"})
             logger.error(
                 "analysis job %d failed trace=%d: %s",
                 job_id, trace_id, sanitize_error_message(exc),
@@ -268,6 +287,10 @@ async def recover_stale_analysis_jobs(db: Database) -> int:
             job["state"] == "RUNNING" or trace.status == "IN_PROGRESS"
         ):
             await db.update_trace(job["trace_id"], status="ERROR")
+        await activity.job_finished(
+            db, "ANALYSIS_JOB_RUN", f"Analysis job #{job['id']} for trace #{job['trace_id']} "
+            f"failed: {_STALE_INTERRUPT_MESSAGE}", False, "TRACE", str(job["trace_id"]),
+            {"job_id": job["id"], "operation": job.get("operation"), "state": "FAILED"})
     if stale:
         logger.warning(
             "marked %d stale analysis job(s) FAILED after restart", len(stale)

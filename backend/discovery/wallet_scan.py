@@ -11,6 +11,8 @@ import secrets
 import time
 from dataclasses import dataclass, field
 
+from backend import activity_log as activity
+from backend import run_gate
 from backend.discovery.scan_coordinator import coordinator_for
 from backend.discovery.service import DiscoveryError, DiscoveryScanTimeoutError, WalletDiscovery
 from backend.persistence.database import DiscoveryRegistryChanged
@@ -91,6 +93,9 @@ class WalletScanSessions:
             if self.tasks or self.coordinator.busy:
                 config.key = ""
                 raise SessionError("A WAMS scan is already running. Wait for it to finish.")
+            if run_gate.is_clearing():  # FEAT-LOG-2b
+                config.key = ""
+                raise SessionError(run_gate.CLEARING_MESSAGE)
             # Validate metadata before it can reach a durable evidence row.
             for value in (config.wallet_name, config.label):
                 if (len(value) > 200 or detect_sensitive_input(value)
@@ -102,8 +107,12 @@ class WalletScanSessions:
                 raise SessionError("Only an extended public key is accepted; never enter private keys or seeds.", 400)
             handle = secrets.token_urlsafe(32)
             session = Session(handle, self.context(), self.generation, self.clock() + self.scan_timeout)
+            try:
+                task = run_gate.task(run_gate.WALLET_DISCOVERY, lambda: self._scan(session, config))
+            except run_gate.ClearInProgress:
+                config.key = ""
+                raise SessionError(run_gate.CLEARING_MESSAGE) from None
             self.sessions[handle] = session
-            task = asyncio.create_task(self._scan(session, config))
             self.tasks[handle] = task
             task.add_done_callback(lambda _: self.tasks.pop(handle, None))
             if self._janitor is None:
@@ -115,6 +124,12 @@ class WalletScanSessions:
         session.progress.update(fields)
 
     async def _scan(self, session, config):
+        # FEAT-LOG-1: start and end of the scan. Wallet name and script type
+        # only; the key is never logged, not even shortened.
+        wallet = config.wallet_name or "wallet"
+        await activity.job_started(self.db, "WALLET_DISCOVERY_RUN",
+                                   f"Wallet discovery scan started for {wallet}", "WALLET", wallet,
+                                   {"script_type": config.script_type, "scan_mode": config.scan_mode})
         try:
             async with asyncio.timeout(self.scan_timeout):
                 service = WalletDiscovery(self.rpc, self.db, lambda **f: self._progress(session, **f))
@@ -139,11 +154,20 @@ class WalletScanSessions:
                     return
                 session.result = (plan, matched, meta, anchor)
                 session.state = "READY"
+                await activity.job_finished(
+                    self.db, "WALLET_DISCOVERY_RUN",
+                    f"Wallet discovery scan complete for {wallet}: {len(matched)} used addresses found "
+                    "(not imported until confirmed)", True, "WALLET", wallet,
+                    {"found": len(matched), "start_height": plan.start_height,
+                     "stop_height": plan.end_height})
                 session.expires = self.clock() + self.ttl
                 session.revision += 1
         except asyncio.CancelledError:
             # Discard/shutdown never claims that Core was aborted.
             session.result = None
+            await activity.job_finished(self.db, "WALLET_DISCOVERY_RUN",
+                                        f"Wallet discovery scan for {wallet} cancelled; nothing was imported",
+                                        False, "WALLET", wallet)
         except Exception as exc:
             session.state = "FAILED"
             session.result = None
@@ -159,6 +183,9 @@ class WalletScanSessions:
             else:
                 session.message = "Wallet discovery failed. Nothing was imported."
             # Never store/log the exception or traceback: it can hold key locals.
+            await activity.job_finished(self.db, "WALLET_DISCOVERY_RUN",
+                                        f"Wallet discovery scan for {wallet} failed: {session.message}",
+                                        False, "WALLET", wallet)
         finally:
             config.key = ""
 
@@ -242,6 +269,8 @@ class WalletScanSessions:
             return self._view(session)
 
     async def _persist(self, session, plan, matched, meta):
+        from backend.activity_log import adopt
+        adopt()  # FEAT-LOG-1: this task commits on behalf of the confirming request
         session.outcome = await self.db.import_wallet_result(plan, matched, meta)
         session.result = None
         session.state = "COMMITTED"

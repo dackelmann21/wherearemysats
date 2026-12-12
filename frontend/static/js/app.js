@@ -1,7 +1,7 @@
 // Application shell: view routing, node pill, detail modals.
 window.App = (function () {
 
-  const views = { reports: "view-reports", start: "view-start", traces: "view-traces", inventory: "view-inventory", acquisitions: "view-acquisitions", registry: "view-registry", status: "view-status", "node-settings": "view-node-settings", trace: "view-trace" };
+  const views = { reports: "view-reports", start: "view-start", traces: "view-traces", inventory: "view-inventory", acquisitions: "view-acquisitions", registry: "view-registry", status: "view-status", "node-settings": "view-node-settings", trace: "view-trace", activity: "view-activity", reused: "view-reused" };
   const reportViews = ['dashboard', 'current-wallet'];
 
   function showView(name, arg, routed) {
@@ -31,6 +31,7 @@ window.App = (function () {
     if (window.InventoryPage) window.InventoryPage.stop();
     if (window.ProvenancePage) window.ProvenancePage.stop();
     if (window.ReportsPage) window.ReportsPage.stop();
+    if (window.ReusePage) window.ReusePage.stop();
 
     Object.keys(views).forEach(function (k) {
       document.getElementById(views[k]).classList.toggle("hidden", k !== name);
@@ -55,9 +56,73 @@ window.App = (function () {
     if (name === "status") window.StatusPage.render(el);
     if (name === "node-settings") window.NodeSettingsPage.render(el);
     if (name === "trace") window.TraceView.render(el, arg);
+    if (name === "activity") window.ActivityPage.render(el, new URLSearchParams(location.hash.split('?')[1] || ''));
+    if (name === "reused") window.ReusePage.render(el, new URLSearchParams(location.hash.split('?')[1] || ''));
     // FEAT-ADDR-1: permanent "xpub refresh required" banner, on every page.
     if (window.AddressReserve) window.AddressReserve.refreshBanner();
     window.scrollTo(0, 0);
+  }
+
+  // ------------------------------------------------------ address view
+  // FEAT-REUSE-1: one address with both reuse values and "Check on node".
+  // A hint only: no influence on ownership, report class or exports.
+  function reuseSourceText(source) {
+    return source === "electrs" ? "local Electrs" : "Bitcoin Core block filters";
+  }
+
+  function addressViewHtml(info, message) {
+    var a = info.address;
+    var verified = info.verified_count != null;
+    var html = '<div class="kv" style="font-size:12.5px">' +
+      '<div class="k">Address</div><div class="v mono">' + Fmt.esc(a) + Fmt.copyBtn(a, "address") + Fmt.reuseBadge(a) + "</div>" +
+      '<div class="k">Owner</div><div class="v">' + (info.own ? "Own address" + (info.wallet ? " · wallet " + Fmt.esc(info.wallet) : "")
+        : "Not in Known Addresses (foreign or not yet confirmed)") + "</div>" +
+      '<div class="k">Known in WAMS</div><div class="v">' + (info.local_count >= 2 ? "at least " : "") + info.local_count +
+        " receiving transaction" + (info.local_count === 1 ? "" : "s") + ' <span class="hint">(lower bound from loaded transactions)</span></div>' +
+      '<div class="k">Verified on-chain</div><div class="v">' + (verified
+        ? info.verified_count + " receiving transaction" + (info.verified_count === 1 ? "" : "s") + " at block " + info.checked_height +
+          ' <span class="hint">(' + Fmt.esc(String(info.checked_at || "").slice(0, 16).replace("T", " ")) + " UTC, " + reuseSourceText(info.source) + ")</span>"
+        : '<span class="hint">Not checked on the node yet.</span>') + "</div>" +
+      "</div>";
+    if (info.outdated) {
+      html += '<div class="alert warn">New transactions since the check: WAMS knows ' + info.local_count +
+        " receiving transactions, more than the " + info.verified_count + " verified at block " + info.checked_height +
+        ". The known count applies; check again for a current value.</div>";
+    }
+    var statusText = { REUSED_KNOWN: "Reused (known in WAMS)", REUSED_VERIFIED: "Reused (verified on-chain)",
+      SINGLE_USE_VERIFIED: "Single use (verified on-chain)", UNCHECKED: "No reuse known" }[info.status] || info.status;
+    html += '<p><strong>' + Fmt.esc(statusText) + "</strong></p>" +
+      '<p class="hint">Address reuse: an address that received in more than one transaction. Several outputs in one transaction count once. ' +
+      "A hint for privacy only: it does not change ownership, report classes or exports.</p>" +
+      '<div class="btn-row"><button class="btn small primary" id="reuse-check-address">Check on node</button> ' +
+      '<a class="btn small" href="#activity?q=' + encodeURIComponent(a) + '">Activity for this address</a></div>' +
+      '<div id="reuse-check-message">' + (message || "") + "</div>";
+    return html;
+  }
+
+  function showAddress(info, message) {
+    modal("Address", addressViewHtml(info, message));
+    var modalEl = document.getElementById("modal");
+    Fmt.bindCopy(modalEl);
+    var button = modalEl.querySelector("#reuse-check-address");
+    button.addEventListener("click", function () {
+      button.disabled = true;
+      button.textContent = "Checking on the node…";
+      API.reuseCheck(info.address).then(function (fresh) {
+        showAddress(fresh, '<div class="alert ok">Checked at block ' + fresh.checked_height + ".</div>");
+      }).catch(function (err) {
+        button.disabled = false;
+        button.textContent = "Check on node";
+        modalEl.querySelector("#reuse-check-message").innerHTML = '<div class="alert error">' + Fmt.esc(err.message) + "</div>";
+      });
+    });
+  }
+
+  function openAddress(address) {
+    modal("Address", '<div class="loading"><span class="spinner"></span>Loading…</div>');
+    API.reuseAddress(address).then(function (info) { showAddress(info); }).catch(function (err) {
+      modal("Address", '<div class="alert error">' + Fmt.esc(err.message) + "</div>");
+    });
   }
 
   function openTrace(id) {
@@ -164,6 +229,7 @@ window.App = (function () {
     modalEl.innerHTML = modalShell(title, bodyHtml);
     backdrop.classList.remove("hidden");
     wireModal(modalEl);
+    if (window.Fmt && window.Fmt.bindReuse) window.Fmt.bindReuse(modalEl);  // FEAT-REUSE-1: badge -> address view
   }
 
   function closeModal() {
@@ -221,7 +287,7 @@ window.App = (function () {
     }
     return '<div class="io-row clickable" data-open-outpoint data-otxid="' + Fmt.esc(i.txid) + '" data-ovout="' + i.vout + '">' +
       '<div class="idx">' + Fmt.esc(Fmt.shortTxid(i.txid, 10)) + ":" + i.vout + '</div>' +
-      '<div class="hint">' + Fmt.esc(Fmt.shortAddress(i.address)) + "</div>" +
+      '<div class="hint">' + Fmt.esc(Fmt.shortAddress(i.address)) + Fmt.reuseBadge(i.address) + "</div>" +
       '<div class="amt">' + (i.value_sats != null ? Fmt.sats(i.value_sats) + " sats" : "n/a") + "</div></div>";
   }
 
@@ -320,7 +386,7 @@ window.App = (function () {
       : '<span style="color:#d29922">unknown</span>';
     return '<div class="io-row out clickable" data-open-outpoint data-otxid="' + Fmt.esc(o.txid) + '" data-ovout="' + o.vout + '">' +
       '<div class="idx">' + o.vout + "</div>" +
-      '<div class="hint">' + Fmt.esc(Fmt.shortAddress(o.address)) + "</div>" +
+      '<div class="hint">' + Fmt.esc(Fmt.shortAddress(o.address)) + Fmt.reuseBadge(o.address) + "</div>" +
       '<div class="amt">' + Fmt.sats(o.value_sats) + " sats</div>" +
       "<div>" + st + " · " + (o.ownership_status || "UNKNOWN") + "</div>" +
       '<div class="hint">' + (o.provenance_state || "UNKNOWN") + (o.likely_batch ? " · batch" : "") + "</div></div>";
@@ -1281,6 +1347,7 @@ window.App = (function () {
     init: init, nodePillState: nodePillState, showView: showView, openTrace: openTrace,
     modal: modal,
     openTransaction: openTransaction, openOutpoint: openOutpoint, closeModal: closeModal,
+    openAddress: openAddress,
   };
 })();
 

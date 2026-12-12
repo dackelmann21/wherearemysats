@@ -974,3 +974,34 @@ table.data tr.clickable:hover { background: var(--bg-panel-2); }
 .th-sort-idle { opacity: 0.6; }
 .inventory-utxo-table .link-button, .exit-marks-table .link-button { background: none; border: 0; padding: 0; font: inherit; color: var(--accent); text-align: left; cursor: pointer; }
 .inventory-utxo-table .link-button:hover, .exit-marks-table .link-button:hover { text-decoration: underline; }
+
+/* Activity log (FEAT-LOG-1) */
+.activity-filters { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: flex-end; margin: 10px 0 14px; }
+.activity-filters label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--text-dim); }
+.activity-filters input[type="search"] { min-width: 240px; }
+.activity-table td { vertical-align: top; }
+.activity-table td.nowrap { white-space: nowrap; }
+.activity-action { font-size: 12px; }
+.activity-type { color: var(--text-dim); font-size: 12px; }
+.activity-change { font-size: 12px; overflow-wrap: anywhere; }
+.badge.activity-cat-JOB { border-style: dashed; }
+.activity-pager { display: flex; gap: 10px; align-items: center; justify-content: flex-end; margin-top: 10px; }
+.activity-maintenance { display: flex; justify-content: flex-end; margin-top: 18px; }
+.activity-maintenance .btn.subtle { background: transparent; border-color: transparent; color: var(--text-dim); }
+.activity-maintenance .btn.subtle:hover { border-color: var(--border); color: var(--text); }
+.activity-clear { display: flex; flex-direction: column; gap: 10px; min-width: 360px; }
+.activity-clear-choice { display: flex; gap: 6px; align-items: center; }
+.activity-clear-confirm { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.activity-clear-actions { display: flex; gap: 8px; justify-content: flex-end; }
+
+/* Address reuse (FEAT-REUSE-1): lower bound dashed "≥N", verified solid "N ✓" -
+   distinguished by text and border, not only by colour. */
+.reuse-badge { display: inline-block; font: 11px/1.4 var(--mono); padding: 0 6px; margin-left: 6px; border-radius: 9px;
+  background: transparent; color: var(--text); cursor: pointer; vertical-align: middle; white-space: nowrap; }
+.reuse-badge.reuse-known { border: 1px dashed var(--text-dim); }
+.reuse-badge.reuse-verified { border: 1px solid var(--text); font-weight: 600; }
+.reuse-badge:hover, .reuse-badge:focus-visible { background: var(--bg-panel-2); }
+.btn-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 10px 0; }
+.reuse-counter { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin: 8px 0 12px; }
+.reuse-filters { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: flex-end; margin: 10px 0 14px; }
+.reuse-filters label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--text-dim); }

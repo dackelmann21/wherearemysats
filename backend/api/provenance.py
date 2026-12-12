@@ -5,6 +5,8 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictStr
 from typing import Literal
 
+from backend import activity_log as activity
+from backend import activity_watches as watches
 from backend.api.http_common import ApiError, body, reply, same_origin_ok, unavailable
 from backend.api.security_input import canonical_txid
 from backend.persistence.database import Database
@@ -70,12 +72,15 @@ def create_provenance_router(context, coverage_endpoint, check_sensitive):
             return reply({'detail': exc.detail}, exc.status_code)
         db, engine = context()
         isolated = Database(db.path)
-        async with aiosqlite.connect(db.path) as conn:
+        async with activity.tracked(db) as act, aiosqlite.connect(db.path) as conn:
             conn.row_factory = aiosqlite.Row
             isolated.db = conn
             await conn.execute('PRAGMA busy_timeout=5000')
             try:
                 await conn.execute('BEGIN IMMEDIATE')
+                await watches.origin_resolutions(
+                    act, conn, {'deleted': 'ORIGIN_RESOLUTION_REMOVED'} if removing else
+                    {'created': 'ORIGIN_RESOLUTION_SET', 'changed': 'ORIGIN_RESOLUTION_SET'}, [key])
                 if removing:
                     # Removing review never removes Acquisition or annotation data,
                     # and remains possible even when lineage is unavailable.
@@ -91,7 +96,7 @@ def create_provenance_router(context, coverage_endpoint, check_sensitive):
                         VALUES(?,?,'NO_ACQUISITION',?) ON CONFLICT(txid,vout) DO UPDATE SET
                         comment=excluded.comment,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')''',
                         (*key, payload.comment))
-                await conn.commit()
+                await activity.commit(conn)
             except aiosqlite.IntegrityError:
                 return reply({'detail': 'Origin resolution conflicts with an Acquisition.'}, 409)
             except (ReadBudgetExceeded, TimeoutError, aiosqlite.OperationalError):
@@ -133,7 +138,7 @@ def create_provenance_router(context, coverage_endpoint, check_sensitive):
         db, engine = context()
         network = model.network_scope(engine)
         isolated = Database(db.path)
-        async with aiosqlite.connect(db.path) as conn:
+        async with activity.tracked(db) as act, aiosqlite.connect(db.path) as conn:
             conn.row_factory = aiosqlite.Row
             isolated.db = conn
             await conn.execute('PRAGMA busy_timeout=5000')
@@ -145,6 +150,18 @@ def create_provenance_router(context, coverage_endpoint, check_sensitive):
                 entry = (placement['entry_txid'], placement['entry_vout'])
                 # Every foreign input of the spending transaction (a batch payout has several).
                 foreign = [(f['txid'], f['vout']) for f in placement['foreign_inputs']]
+                # FEAT-LOG-1: one summary plus the ownership and decision changes,
+                # written in this transaction.
+                await watches.ownership(act, conn, foreign)
+                await watches.origin_resolutions(
+                    act, conn, {'created': 'ORIGIN_RESOLUTION_SET', 'changed': 'ORIGIN_RESOLUTION_SET',
+                                'deleted': 'ORIGIN_RESOLUTION_REMOVED'}, [key, *foreign, entry])
+                act.stage(activity.Entry(
+                    activity.USER, 'ORIGIN_ENTRY_RESOLVED',
+                    f'Not mine: {model.outpoint(key)} → No Acquisition at the receiving output '
+                    f'{model.outpoint(entry)} ({len(foreign)} foreign input(s) EXTERNAL)',
+                    'OUTPOINT', model.outpoint(entry), {'origin': model.outpoint(key)},
+                    {'entry': model.outpoint(entry), 'external': [model.outpoint(k) for k in foreign]}))
                 old, old_note = [], []
                 for k in [key] + [f for f in foreign if f != key]:
                     old += await model.rows(isolated, 'SELECT * FROM provenance_origin_resolutions '
@@ -181,7 +198,7 @@ def create_provenance_router(context, coverage_endpoint, check_sensitive):
                 after = await model.origin_detail(isolated, engine, entry)
                 if f'{entry[0]}:{entry[1]}' not in after['no_acquisition_anchor_outpoints']:
                     return reply({'detail': 'The receiving output is not a resolvable origin. Nothing was changed.'}, 409)
-                await conn.commit()
+                await activity.commit(conn)
             except aiosqlite.IntegrityError:
                 return reply({'detail': 'Origin resolution conflicts with an Acquisition. Nothing was changed.'}, 409)
             except (ReadBudgetExceeded, TimeoutError, aiosqlite.OperationalError):
@@ -275,12 +292,13 @@ def create_provenance_router(context, coverage_endpoint, check_sensitive):
         # Dedicated connection: authorization and revision check are protected
         # by the same SQLite write lock as the update, without intermediate commits.
         isolated = Database(db.path)
-        async with aiosqlite.connect(db.path) as conn:
+        async with activity.tracked(db) as act, aiosqlite.connect(db.path) as conn:
             conn.row_factory = aiosqlite.Row
             isolated.db = conn
             await conn.execute("PRAGMA busy_timeout=5000")
             try:
                 await conn.execute("BEGIN IMMEDIATE")
+                await watches.anchor_notes(act, conn, model.network_scope(engine), [key])
                 current = await model.anchor_detail(isolated, engine, key)
                 if current is None:
                     return reply({"detail": "Anchor not found in this scope."}, 404)
@@ -296,7 +314,7 @@ def create_provenance_router(context, coverage_endpoint, check_sensitive):
                     source=excluded.source,note=excluded.note,revision=revision+1,
                     updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')""",
                     (model.network_scope(engine), *key, source, note))
-                await conn.commit()
+                await activity.commit(conn)
             except (ReadBudgetExceeded, TimeoutError):
                 return reply({"detail": "Anchor evidence unavailable; retry."}, 503)
             except aiosqlite.OperationalError as exc:

@@ -1,7 +1,7 @@
 """Local RPC secret-file storage. No database changes and no encryption theatre.
 
 Saved settings are a complete snapshot; environment is used only without a file.
-Activation is at process startup so all workers use one immutable configuration.
+Activation is at process startup so requests and background runs use one immutable configuration.
 """
 
 from __future__ import annotations

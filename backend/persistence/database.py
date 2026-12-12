@@ -35,10 +35,13 @@ from backend.persistence.migrations import key_access as _migration_v24
 from backend.persistence.migrations import exit_txid_unique as _migration_v25
 from backend.persistence.migrations import address_reserve as _migration_v26
 from backend.persistence.migrations import exit_marks as _migration_v27
+from backend.persistence.migrations import activity_log as _migration_v28
+from backend.persistence.migrations import address_reuse as _migration_v29
+from backend import activity_log as _activity
 
 logger = logging.getLogger("lineage.db")
 
-_SCHEMA_VERSION = 27
+_SCHEMA_VERSION = 29
 
 # Name of the forward-provenance trace an Acquisition create/re-anchor produces:
 #   f"Acquisition {acquisition_date} {origin_txid[:8]}:{origin_vout}"
@@ -699,6 +702,14 @@ class _SharedConnection(aiosqlite.Connection):
             await self._rollback_if_busy(exc)
             raise
 
+    async def commit(self) -> None:
+        # FEAT-LOG-1: the current request's activity entries join this
+        # transaction (no-op outside a tracked user action).
+        confirm = await _activity.before_commit(self)
+        await super().commit()
+        if confirm is not None:
+            confirm()
+
     async def _rollback_if_busy(self, exc: sqlite3.OperationalError) -> None:
         busy = (getattr(exc, "sqlite_errorcode", 0) & 0xFF) == sqlite3.SQLITE_BUSY
         if busy and self.in_transaction:
@@ -729,7 +740,10 @@ class _WriterConnection(aiosqlite.Connection):
 
     async def commit(self) -> None:
         self._check_guard("commit")
+        confirm = await _activity.before_commit(self)  # FEAT-LOG-1, same transaction
         await super().commit()
+        if confirm is not None:
+            confirm()
 
     async def rollback(self) -> None:
         self._check_guard("rollback")
@@ -906,10 +920,17 @@ class Database:
             await _migration_v26.migrate(self.db)
         if current < 27:
             await _migration_v27.migrate(self.db)
+        if current < 28:
+            await _migration_v28.migrate(self.db)
+        if current < 29:
+            await _migration_v29.migrate(self.db)
         # P2-N3-Rest: ensured on EVERY connect, not only on the 24 -> 25 bump,
         # so the index appears on the first start after legacy duplicates are
         # deleted (with duplicates the app starts without it and warns).
         await _migration_v25.ensure_unique_index(self.db)
+        # FEAT-LOG-2: guarded DELETE trigger of the activity log, also for a
+        # database migrated by an earlier (never deployed) 0.23.0 build.
+        await _migration_v28.ensure_clear_guard(self.db)
         # Fail closed (P3-6, D-14): every step sets its own user_version, so
         # the chain must have landed exactly on _SCHEMA_VERSION. A database
         # at any other version is not used.

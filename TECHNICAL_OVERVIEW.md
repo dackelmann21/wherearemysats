@@ -9,7 +9,9 @@ introduction see [README.md](README.md); for the security model see
 
 WAMS runs as **one Docker container** on a Linux host. Inside it, a Python backend
 (FastAPI) serves the REST API and the static web interface. There is no separate
-database server and no external service.
+database server and no external service. The backend is one process (one uvicorn
+worker, also when `WEB_CONCURRENCY` is set); the state of running background jobs is
+kept in memory.
 
 - **Bitcoin Core node.** WAMS reads blockchain data only from your own node over JSON-RPC
   (`txindex` and `txospenderindex` are required, `blockfilterindex=basic` is recommended
@@ -113,6 +115,49 @@ can see these future addresses.
 Long operations (node scans, large imports, reports over many records) run in the
 background inside the container; the UI polls for progress. WAMS is built for one
 operator at a time.
+
+## Address reuse
+
+WAMS marks every address it knows that **received in more than one transaction**: your own
+addresses (imported, confirmed or found by wallet discovery) and foreign addresses from
+traces and analyses. Several outputs to the same address in one transaction count as one
+use. Reuse weakens privacy because it links transactions on-chain; WAMS shows it so you can
+avoid it. The marking is a **hint only**: it changes no ownership, no report class, no
+Blockchain History Report and no CSV export.
+
+Two values are shown and never mixed up:
+
+- **"Reused ≥N" (dashed badge): known in WAMS.** N transactions with an output to the
+  address are stored in WAMS. This is a lower bound: WAMS only knows the transactions you
+  loaded through traces, analyses, acquisitions, exits and wallet scans.
+- **"Reused N ✓" (solid badge): verified on-chain.** The address view ("Check on node") or
+  "Check all own addresses" on Wallet Inventory counted all confirmed receiving
+  transactions on your node up to the block shown. If WAMS later learns more transactions
+  than were verified, the known count applies and the check is shown as outdated.
+
+The check uses your node's **block filter index** (`blockfilterindex=basic`, the same index
+wallet discovery uses) or, only when that is missing, your own Electrs (`ELECTRS_URL`).
+Without both, WAMS says which index is missing and keeps the lower bound. No external
+service is asked. "Check all own addresses" covers your Known Addresses; foreign
+addresses are checked one by one from the address view. The list **Wallet Setup → Reused
+Addresses** shows all reused addresses with filters for own/foreign, wallet and status.
+
+## Activity log
+
+The page **Activity** lists what changed in WAMS and when: every change you made (adding,
+editing or deleting acquisitions, exits, marks, ownership and custody decisions, addresses,
+origin decisions, node settings) and every background run (wallet discovery, recheck,
+re-run of all traces, analysis jobs, address scans, reuse checks) with its start, its end
+and the result or the reason it failed. Each entry names the action, the object (TXID:VOUT,
+address, ID) and the old and new values. Free-text notes and comments are recorded only as
+"note changed", never with their text.
+
+The log is append-only and only documents changes: WAMS never computes anything from it,
+and it is not part of the Blockchain History Report or any export. Single entries cannot be
+edited or deleted, and nothing is deleted automatically; you can clear the whole log, or
+the entries before a date, on the Activity page ("Clear log…", confirmed by typing `CLEAR`).
+One entry then records the clearing. It starts with the update to 0.23.0; earlier history
+is not filled in.
 
 ## Limits
 

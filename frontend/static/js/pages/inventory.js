@@ -28,6 +28,7 @@ window.InventoryPage = (function () {
   }
   function stop() {
     if (marks()) marks().stop();
+    if (window.ReusePage && root) window.ReusePage.stop();
     ++epoch; clearTimeout(timer);
     if (controller) controller.abort();
     controller = null; root = null;
@@ -96,7 +97,8 @@ window.InventoryPage = (function () {
   // in the copy button; filters, sorting and CSV keep using the full values.
   function addressCell(value, what) {
     if (!value) return '—';
-    return '<span class="mono" title="' + esc(value) + '">' + esc(Fmt.shortAddress(value)) + '</span>' + Fmt.copyBtn(value, what);
+    return '<span class="mono" title="' + esc(value) + '">' + esc(Fmt.shortAddress(value)) + '</span>' + Fmt.copyBtn(value, what) +
+      (what === 'address' ? Fmt.reuseBadge(value) : '');
   }
   function table() {
     var stale = exhausted().map(function (w) { return w.wallet_name; });
@@ -143,6 +145,7 @@ window.InventoryPage = (function () {
     if (!items.length) html += '<tr><td colspan="9">No matching current UTXOs in the scanned inventory.</td></tr>';
     root.querySelector('#inventory-rows').innerHTML = html + '</tbody></table></div>';
     Fmt.bindCopy(root.querySelector('#inventory-rows'));
+    Fmt.bindReuse(root.querySelector('#inventory-rows'));
     root.querySelectorAll('.inventory-select').forEach(function (c) {
       c.onchange = function () { if (c.checked) selected[c.dataset.select] = true; else delete selected[c.dataset.select]; };
     });
@@ -332,7 +335,7 @@ window.InventoryPage = (function () {
       'of discovered wallets. To find addresses beyond the reserve, use ' +
       '<a href="#" id="inventory-discover-link">Discover</a> and enter the xpub again.</p>' +
       '<p id="inventory-recheck-result"></p><p id="inventory-message" aria-live="polite"></p>' +
-      '<div id="inventory-reserve"></div><div id="inventory-summary">Loading inventory…</div>' +
+      '<div id="inventory-reserve"></div><div id="inventory-reuse"></div><div id="inventory-summary">Loading inventory…</div>' +
       '<div class="panel" id="inventory-marks"></div>' +
       '<p class="hint">PARTIAL retains mixed documented/undocumented ancestry. Path coverage counts the whole value of each linked UTXO once; it is not a documented-sat fraction. ' +
       'Use Trace ancestry to inspect historical outputs and explicitly select the appropriate Acquisition anchor. Scans never create Acquisitions.</p>' +
@@ -348,6 +351,8 @@ window.InventoryPage = (function () {
     root.querySelector('#inventory-mark-filter').onchange = function () { markFilter = this.value; if (report) table(); };
     selected = {};
     if (marks()) marks().render(root.querySelector('#inventory-marks'), { onChange: function () { if (report) table(); } });
+    // FEAT-REUSE-1: "N reused addresses" (link to the list) and "Check all own addresses".
+    if (window.ReusePage) window.ReusePage.counter(root.querySelector('#inventory-reuse'), { onDone: reload });
     root.querySelector('#inventory-reload').onclick = reload;
     root.querySelector('#inventory-discovery').onclick = function () { App.showView('registry'); };
     root.querySelector('#inventory-discover-link').onclick = function (e) { if (e) e.preventDefault(); App.showView('registry'); };

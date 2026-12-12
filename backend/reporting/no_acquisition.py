@@ -44,6 +44,8 @@ class InventoryReport(DocumentationCoverage):
     utxos: list[InventoryUTXO]
     coverage_totals: dict[str, CoverageBucket]
     classification_version: int
+    # FEAT-REUSE-1: reuse status of the UTXO addresses (hint only).
+    address_reuse: dict[str, dict] = {}
 
 
 def network_scope(engine):

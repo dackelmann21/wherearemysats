@@ -1908,7 +1908,7 @@ window.AcquisitionsPage = (function () {
     candidate.inputs.forEach(function (inp, idx) {
       if (!isExitSource(inp)) {
         html += '<tr class="exit-input-context' + (inp.unattributed ? " exit-input-unattributed" : "") + '">' +
-          '<td>— · ' + Fmt.esc(Fmt.shortTxid(inp.txid, 12)) + ":" + inp.vout + "<br/><span class=\"hint\">" + Fmt.esc(inp.address || "") + "</span></td>" +
+          '<td>— · ' + Fmt.esc(Fmt.shortTxid(inp.txid, 12)) + ":" + inp.vout + "<br/><span class=\"hint\">" + Fmt.esc(inp.address || "") + "</span>" + Fmt.reuseBadge(inp.address) + "</td>" +
           '<td>' + Fmt.btc(inp.amount_sats) + " BTC</td>" +
           '<td colspan="3">' + exitInputProvenance(inp) + '<br/><span class="hint exit-input-status">' +
           Fmt.esc(exitInputStatus(inp)) + "</span></td></tr>";
@@ -1919,7 +1919,7 @@ window.AcquisitionsPage = (function () {
       var disposedVal = Fmt.btc(alloc.disposed_sats);
       var feeVal = Fmt.btc(alloc.network_fee_sats);
       html += '<tr data-input-idx="' + idx + '" data-amount="' + (inp.amount_sats || 0) + '">' +
-        '<td>#' + (inp.acquisition_id || "?") + ' · ' + Fmt.esc(Fmt.shortTxid(inp.txid, 12)) + ":" + inp.vout + "<br/><span class=\"hint\">" + Fmt.esc(inp.address || "") + "</span><br/>" + exitInputProvenance(inp) + '<br/><span class="hint exit-input-status">Attributed to Acquisition #' + Fmt.esc(inp.acquisition_id) + "</span></td>" +
+        '<td>#' + (inp.acquisition_id || "?") + ' · ' + Fmt.esc(Fmt.shortTxid(inp.txid, 12)) + ":" + inp.vout + "<br/><span class=\"hint\">" + Fmt.esc(inp.address || "") + "</span>" + Fmt.reuseBadge(inp.address) + "<br/>" + exitInputProvenance(inp) + '<br/><span class="hint exit-input-status">Attributed to Acquisition #' + Fmt.esc(inp.acquisition_id) + "</span></td>" +
         '<td>' + Fmt.btc(inp.amount_sats) + " BTC</td>" +
         '<td>' + (readOnly ? '<span class="exit-readonly-value">' + disposedVal + " BTC</span>" : '<input type="text" class="exit-disposed-sats" data-idx="' + idx + '" value="' + disposedVal + '" />') + "</td>" +
         '<td>' + (readOnly ? '<span class="exit-readonly-value">' + feeVal + " BTC</span>" : '<input type="text" class="exit-network-fee" data-idx="' + idx + '" value="' + feeVal + '" />') + "</td>" +
@@ -1937,6 +1937,7 @@ window.AcquisitionsPage = (function () {
     });
     html += "</tbody></table>";
     box.innerHTML = html;
+    Fmt.bindReuse(box);
   }
 
   function renderExitOutputs(editorEl, candidate, selectedVouts, readOnly) {
@@ -1955,13 +1956,14 @@ window.AcquisitionsPage = (function () {
       html += '<tr>' +
         '<td>' + (readOnly ? (checked ? "Yes" : "No") : '<input type="checkbox" class="exit-deposit-check" data-vout="' + o.vout + '"' + checkAttr + ' />') + "</td>" +
         '<td>' + o.vout + "</td>" +
-        '<td>' + Fmt.esc(o.address || "—") + "</td>" +
+        '<td>' + Fmt.esc(o.address || "—") + Fmt.reuseBadge(o.address) + "</td>" +
         '<td>' + Fmt.btc(o.amount_sats) + " BTC</td>" +
         '<td>' + Fmt.esc(o.ownership_status) + (isOwned ? ' <span class="hint">(change)</span>' : "") + "</td>" +
         "</tr>";
     });
     html += "</tbody></table>";
     box.innerHTML = html;
+    Fmt.bindReuse(box);
   }
 
   function renderExitAccounting(editorEl, candidate) {
@@ -2479,7 +2481,7 @@ window.AcquisitionsPage = (function () {
         html2 += '<tr>' +
           '<td>' + (o.is_exchange_deposit ? "Yes" : "No") + "</td>" +
           '<td>' + o.vout + "</td>" +
-          '<td>' + Fmt.esc(o.address || "—") + "</td>" +
+          '<td>' + Fmt.esc(o.address || "—") + Fmt.reuseBadge(o.address) + "</td>" +
           '<td>' + Fmt.btc(o.amount_sats) + " BTC</td>" +
           '<td>' + Fmt.esc(o.ownership_status) +
           (o.ownership_conflict ? '<br/><span class="exit-ownership-confirm-warn">Exchange Exit conflicts with newly discovered ownership evidence.</span>' : "") +
@@ -2488,6 +2490,7 @@ window.AcquisitionsPage = (function () {
       });
       html2 += "</tbody></table>";
       outputsBox.innerHTML = html2;
+      Fmt.bindReuse(outputsBox);
     }
 
     var accountingBox = editorEl.querySelector("#exit-accounting");

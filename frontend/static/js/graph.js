@@ -619,6 +619,16 @@ window.LineageGraph = (function () {
     // address
     ctx.fillStyle = "#8b949e";
     ctx.fillText(Fmt.shortAddress(d.address), p.x + 10, p.y - 8);
+    // FEAT-REUSE-1: subtle reuse marker in the address line (text only, the
+    // class colours of the node stay as they are): "reused ≥N" / "reused N ✓".
+    var reuse = Fmt.reuseInfo && Fmt.reuseInfo(d.address);
+    if (reuse && (reuse.status === "REUSED_KNOWN" || reuse.status === "REUSED_VERIFIED")) {
+      var reuseText = "reused " + (reuse.status === "REUSED_VERIFIED" ? reuse.count + " ✓" : "≥" + reuse.count);
+      ctx.font = "10px monospace";
+      ctx.fillStyle = "#c9d1d9";
+      ctx.fillText(reuseText, p.x + NODE_W - 10 - ctx.measureText(reuseText).width, p.y - 8);
+      ctx.font = "11px sans-serif";
+    }
 
     // amount: sats prominent (left, bold), BTC secondary (right, dim)
     // so even tiny change outputs (e.g. 5,000 sats) are visually distinct

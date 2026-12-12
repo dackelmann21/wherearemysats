@@ -14,6 +14,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from backend import run_gate
 from backend.api.http_common import _check_sensitive
 from backend.config import Settings, get_settings
 from backend.api.node_settings import create_node_settings_router
@@ -122,6 +123,18 @@ def inventory_manager():
     return inventory_refresh
 
 
+from backend.reuse.check import ReuseCheckRunner  # noqa: E402
+reuse_check_runner = ReuseCheckRunner(db, rpc_client, electrs_client)
+
+
+def reuse_runner():
+    """FEAT-REUSE-1 bulk check of own addresses; rebound when tests replace DB/RPC."""
+    global reuse_check_runner
+    if reuse_check_runner.db is not db or reuse_check_runner.rpc is not rpc_client:
+        reuse_check_runner = ReuseCheckRunner(db, rpc_client, electrs_client)
+    return reuse_check_runner
+
+
 def wallet_sessions():
     # Tests replace the app's DB/RPC; production owns one immutable pair.
     global wallet_scan_sessions
@@ -157,6 +170,7 @@ async def lifespan(_: FastAPI):
         yield
     finally:
         await inventory_manager().close()
+        await reuse_runner().close()
         await wallet_sessions().close()
         await address_scan_manager.close()
         analysis_worker.shutdown(wait=True)
@@ -183,8 +197,10 @@ class UnconfiguredNodeGuard:
         if (scope["type"] == "http"
                 and isinstance(engine.rpc, ConfiguredBitcoinRPCClient)
                 and engine.rpc.configuration_error() and path.startswith("/api/")
-                # B4: the checklist explains an unconfigured node itself.
-                and path not in {"/api/health", "/api/settings", "/api/getting-started"}
+                # B4: the checklist explains an unconfigured node itself; the
+                # activity log (FEAT-LOG-1) is a plain database read.
+                and path not in {"/api/health", "/api/settings", "/api/getting-started", "/api/activity",
+                                 "/api/activity/clear"}
                 and not path.startswith("/api/node-settings")):
             response = JSONResponse(status_code=503, content={
                 "detail": "Bitcoin Core is not configured. Open Node Settings."})
@@ -300,8 +316,16 @@ async def _sqlite_operational_error_handler(_: Request, exc: sqlite3.Operational
     # SQLITE_BUSY / SQLITE_BUSY_SNAPSHOT both carry "database is locked".
     if "database is locked" in str(exc):
         logger.warning("SQLite busy: %s", exc)
-        return JSONResponse(status_code=503, content={"detail": "Database busy, please retry."})
+        # FEAT-LOG-2b: the clear holds the write lock for its VACUUM.
+        detail = run_gate.BUSY_WHILE_CLEARING if run_gate.is_clearing() else "Database busy, please retry."
+        return JSONResponse(status_code=503, content={"detail": detail})
     raise exc  # unchanged generic 500 behaviour for every other OperationalError
+
+
+@app.exception_handler(run_gate.ClearInProgress)
+async def _clear_in_progress_handler(_: Request, exc: run_gate.ClearInProgress):
+    # FEAT-LOG-2b: a background run is not started while the log is cleared.
+    return JSONResponse(status_code=409, content={"detail": str(exc)})
 
 
 @app.exception_handler(DisposalValidationError)
@@ -384,6 +408,14 @@ app.include_router(registry_router)
 # every existing route is unchanged.
 from backend.api.getting_started import router as getting_started_router  # noqa: E402
 app.include_router(getting_started_router)
+
+# Activity log (FEAT-LOG-1): read-only, registered after every existing route.
+from backend.api.activity import router as activity_router  # noqa: E402
+app.include_router(activity_router)
+
+# Address reuse marking (FEAT-REUSE-1).
+from backend.api.reuse import router as reuse_router  # noqa: E402
+app.include_router(reuse_router)
 
 
 # ---------------------------------------------------------------------------

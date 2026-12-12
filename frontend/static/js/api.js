@@ -28,6 +28,8 @@ window.API = (function () {
       }
       throw { message: message, status: res.status, data: data };
     }
+    // FEAT-REUSE-1: remember reuse status carried by any answer.
+    if (window.Fmt && window.Fmt.rememberReuse) window.Fmt.rememberReuse(data);
     return data;
   }
 
@@ -44,6 +46,15 @@ window.API = (function () {
     reportRequest: request,
     health: () => request("/api/health"),
     gettingStarted: () => request("/api/getting-started"),
+    // Address reuse (FEAT-REUSE-1).
+    reuseList: (query) => request("/api/addresses/reuse?" + query),
+    reuseAddress: (address) => request("/api/addresses/reuse/" + encodeURIComponent(address)),
+    reuseCheck: (address) => request("/api/addresses/reuse/check", "POST", { address: address }),
+    reuseCheckOwn: () => request("/api/addresses/reuse/check-own", "POST", {}),
+    reuseCheckOwnStatus: () => request("/api/addresses/reuse/check-own"),
+    // Activity log (FEAT-LOG-1), read-only.
+    activity: (query) => request("/api/activity?" + query),
+    activityClear: (body) => request("/api/activity/clear", "POST", body),
     documentationCoverage: (signal, saved, wallet) => request(saved ? '/api/reports/workspace?part=coverage' + (wallet ? '&wallet=' + encodeURIComponent(wallet) : '') : "/api/reports/documentation-coverage", "GET", undefined, signal),
     // All known No-Acquisition anchors in scope (Dashboard Origins card, D-06).
     noAcquisitionAnchors: (offset, limit, signal, wallet) => request('/api/reports/view?dataset=origins&offset=' + offset + '&limit=' + limit + (wallet ? '&wallet=' + encodeURIComponent(wallet) : ''), 'GET', undefined, signal),

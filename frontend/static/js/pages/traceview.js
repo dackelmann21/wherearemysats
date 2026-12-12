@@ -735,7 +735,7 @@ window.TraceView = (function () {
           "<td>" + Fmt.dateOnly(o.block_time) + "</td>" +
           '<td class="mono">' + Fmt.esc(Fmt.shortTxid(o.txid, 10)) + "</td>" +
           "<td>" + o.vout + badge + "</td>" +
-          '<td class="mono">' + Fmt.esc(Fmt.shortAddress(o.address)) + "</td>" +
+          '<td class="mono">' + Fmt.esc(Fmt.shortAddress(o.address)) + Fmt.reuseBadge(o.address) + "</td>" +
           '<td class="amt">' + (o.value_sats != null ? Fmt.sats(o.value_sats) : "—") + "</td>" +
           "<td>" + (o.spend_status === "UNSPENT" ? '<span style="color:#3fb950">unspent</span>' : o.spend_status === "SPENT" ? '<span style="color:#8b949e">spent</span>' : "unknown") + "</td>" +
           '<td style="color:' + (own === "OWNED" || own === "LIKELY_OWNED" ? "#3fb950" : own === "EXTERNAL" ? "#d29922" : own === "CUSTODIAL_DEPOSIT" ? "#c586c0" : "#8b949e") + '">' + Fmt.esc(own) + "</td>" +
@@ -750,6 +750,7 @@ window.TraceView = (function () {
     html += "</div>";
 
     el.innerHTML = html;
+    Fmt.bindReuse(el);
     applyHopLimitHint(el);
 
     // Collapse / expand whole hop groups (chevron + aria-expanded state).
@@ -911,7 +912,7 @@ window.TraceView = (function () {
           '  <div class="head">' +
           '    <div class="mono">Output ' + o.vout + " · " + Fmt.sats(o.value_sats) + " sats · " +
             (o.spend_status === "UNSPENT" ? '<span style="color:#3fb950">unspent</span>' : o.spend_status === "SPENT" ? '<span style="color:#8b949e">spent</span>' : '<span style="color:#d29922">unknown</span>') + "</div>" +
-          '    <div class="hint mono">' + Fmt.esc(o.address || "no address") + "</div>" +
+          '    <div class="hint mono">' + Fmt.esc(o.address || "no address") + Fmt.reuseBadge(o.address) + "</div>" +
           "  </div>" +
           '  <div class="classify-bar">' +
           '    <span class="state">' + Fmt.esc(o.ownership_status || "UNKNOWN") + (state && state !== "UNKNOWN" ? " (" + Fmt.esc(state) + ")" : "") + "</span>" +
@@ -933,6 +934,7 @@ window.TraceView = (function () {
     }
 
     el.innerHTML = html;
+    Fmt.bindReuse(el);
     el.querySelectorAll(".classify-bar .btn").forEach(function (b) {
       b.addEventListener("click", function () {
         const card = b.closest(".output-card");
@@ -1007,7 +1009,7 @@ window.TraceView = (function () {
     occ.forEach(function (c) {
       html += "<tr>" +
         '<td class="mono">' + Fmt.esc(Fmt.shortTxid(c.txid, 10)) + ":" + c.vout +
-          '<div class="hint">' + Fmt.esc(Fmt.shortAddress(c.address)) + "</div></td>" +
+          '<div class="hint">' + Fmt.esc(Fmt.shortAddress(c.address)) + Fmt.reuseBadge(c.address) + "</div></td>" +
         '<td>' + Fmt.esc(c.wallet_name || "") + " · " + Fmt.esc(c.evidence_source || "") + "</td>" +
         '<td>' + Fmt.esc(c.service_name || "") + "</td>" +
         '<td><span class="status-tag ' + (c.status === "PENDING" ? "NEEDS_REVIEW" : "COMPLETE") + '">' + Fmt.esc(c.status) + "</span></td>" +
@@ -1102,6 +1104,7 @@ window.TraceView = (function () {
     html += "</div>";
 
     el.innerHTML = html;
+    Fmt.bindReuse(el);
 
     el.querySelector("#btn-mark-boundary").addEventListener("click", function () {
       const txid = el.querySelector("#cust-txid").value.trim();
@@ -1210,13 +1213,14 @@ window.TraceView = (function () {
                 "<td>" + c.confidence_score + "</td>" +
                 '<td class="mono">' + Fmt.esc(Fmt.shortTxid(c.txid, 10)) + ":" + c.vout + "</td>" +
                 '<td class="amt">' + Fmt.sats(c.amount_sats) + "</td>" +
-                '<td class="mono">' + Fmt.esc(Fmt.shortAddress(c.address)) + "</td>" +
+                '<td class="mono">' + Fmt.esc(Fmt.shortAddress(c.address)) + Fmt.reuseBadge(c.address) + "</td>" +
                 "<td><span class=\"hint\">" + Fmt.esc((c.reasons || []).join(" · ")) + "</span></td>" +
                 '<td><button class="btn small btn-own" data-confirm-bridge="' + boundaryId + '" data-dtx="' + c.txid + '" data-dvout="' + c.vout + '" data-score="' + c.confidence_score + '">Confirm</button></td>' +
                 "</tr>";
             }).join("") +
             (cands.length ? "" : '<tr><td colspan="6" class="hint">No continuation candidates found.</td></tr>') +
             "</tbody></table>";
+          Fmt.bindReuse(box);
           box.querySelectorAll("[data-confirm-bridge]").forEach(function (cb) {
             cb.addEventListener("click", function () {
               API.confirmCustodyBridge(traceId, Number(cb.dataset.confirmBridge), cb.dataset.dtx, Number(cb.dataset.dvout), Number(cb.dataset.score)).then(function () {

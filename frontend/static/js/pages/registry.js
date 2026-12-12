@@ -204,7 +204,7 @@ window.RegistryPage = (function () {
         addrs.map(function (a) {
           const hasKey = a.key_access !== false;
           return '<tr style="border-top:1px solid var(--border, #222)">' +
-            "<td style='padding:4px 8px'>" + esc(a.address) + "</td>" +
+            "<td style='padding:4px 8px'>" + esc(a.address) + Fmt.reuseBadge(a.address) + "</td>" +
             "<td style='padding:4px 8px'>" + esc(a.wallet_name) + "</td>" +
             "<td style='padding:4px 8px'>" + esc(a.label) + "</td>" +
             "<td style='padding:4px 8px'>" + esc(a.address_type) + "</td>" +
@@ -216,6 +216,7 @@ window.RegistryPage = (function () {
             "</tr>";
         }).join("") +
         "</tbody></table>";
+      Fmt.bindReuse(box);
       box.querySelectorAll("[data-del-addr]").forEach(function (b) {
         b.addEventListener("click", function () {
           deleteAddress(b.dataset.delAddr);

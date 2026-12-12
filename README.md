@@ -36,6 +36,11 @@ releases. Read the release notes before every update and keep backups.
   "No acquisition (verified)" with a note.
 - **Analysis tools.** Forward and reverse tracing from any TXID, ownership and custody
   markings, review queues, CSV exports.
+- **Address reuse hint.** Addresses that received in more than one transaction are marked
+  "Reused", as known in WAMS or verified on your own node
+  ([TECHNICAL_OVERVIEW.md](TECHNICAL_OVERVIEW.md#address-reuse)).
+- **Activity log.** A read-only list of your changes and of background runs, with old and
+  new values ([TECHNICAL_OVERVIEW.md](TECHNICAL_OVERVIEW.md#activity-log)).
 
 ## What WAMS is not
 

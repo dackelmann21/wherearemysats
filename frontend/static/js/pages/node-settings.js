@@ -56,7 +56,7 @@ window.NodeSettingsPage = (function () {
       // The snapshot belongs to the previous node/network (STALE_NODE).
       '<p id="node-inventory-hint">Saving marks the Current Wallet inventory snapshot as stale. ' +
       'It stays stored but is not shown until WAMS is restarted and the inventory is refreshed on the saved node.</p>' +
-      '<p>Save persists settings. The operator must restart WAMS to activate changes for all workers.</p>' +
+      '<p>Save persists settings. The operator must restart WAMS to activate changes, also for background runs.</p>' +
       '<p>Acquisitions, traces and notes are not affected.</p></div>' +
       '<div class="ns-actions"><button type="button" id="node-test" class="btn">Test Connection</button>' +
       '<button type="submit" id="node-save" class="btn primary">Save</button></div>' +

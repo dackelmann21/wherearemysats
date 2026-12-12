@@ -28,6 +28,11 @@ def main() -> None:
         port=settings.app_port,
         log_level="info",
         access_log=False,
+        # Single process by design: the run gate, the scan coordinator,
+        # discovery sessions and the state of running jobs live in memory.
+        # Explicit, so that WEB_CONCURRENCY from the environment (.env) is
+        # ignored instead of starting several worker processes.
+        workers=1,
     )
 
 

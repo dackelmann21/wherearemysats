@@ -8,6 +8,8 @@ Historical per-outpoint ownership is not current wallet membership.
 import asyncio
 from datetime import datetime, timezone
 
+from backend import activity_log as activity
+from backend import run_gate
 from backend.discovery.service import WalletDiscovery
 from backend.discovery.scan_coordinator import coordinator_for
 from backend.persistence.inventory import RESERVE_DEFINITIONS, SCAN_DEFINITIONS, save_refresh
@@ -103,12 +105,16 @@ class InventoryRefresh:
             raise SessionError("Restart WAMS to activate the saved node settings before refreshing inventory.")
         if (self.task and not self.task.done()) or coordinator_for(self.rpc).busy:
             raise SessionError("A WAMS scan is already running. Wait for it to finish.")
+        # FEAT-LOG-2b: not while the activity log is cleared (ClearInProgress, 409).
+        generation = self.generation
+        self.task = run_gate.task(run_gate.INVENTORY_RECHECK, lambda: self._run(generation))
         self.state, self.message = "RUNNING", "Rechecking saved addresses."
         self.result, self.started_at, self.finished_at = None, _now(), None
-        self.task = asyncio.create_task(self._run(self.generation))
         return self.status()
 
     async def _run(self, generation):
+        # FEAT-LOG-1: start and end of every recheck (counts only, no addresses).
+        await activity.job_started(self.db, "INVENTORY_RECHECK_RUN", "Inventory recheck started")
         try:
             async with asyncio.timeout(7200), coordinator_for(self.rpc).reserve():
                 definitions = await rows(self.db, SCAN_DEFINITIONS)
@@ -149,6 +155,18 @@ class InventoryRefresh:
             self.state, self.message = "FAILED", "Refresh failed or its context changed. Previous snapshot retained; retry with a synced local node."
         finally:
             self.finished_at = _now()
+            await self._log_end()
+
+    async def _log_end(self):
+        ok = self.state == "COMPLETE"
+        details = None
+        if ok and self.result:
+            marks = self.result.get("exit_marks") or {}
+            details = {k: self.result.get(k) for k in (
+                "checked_addresses", "reserve_checked", "new_utxos", "spent_utxos", "reserve_used")}
+            if marks.get("state") == "COMPLETE":
+                details["exit_marks_newly_spent"] = marks.get("newly_spent")
+        await activity.job_finished(self.db, "INVENTORY_RECHECK_RUN", self.message, ok, details=details)
 
     async def _check_exit_marks(self):
         """FEAT-EXIT-1: after the recheck, find marked UTXOs that were spent.

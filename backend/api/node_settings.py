@@ -48,6 +48,38 @@ async def probe(node, settings):
     return {"ok": False, "state": state, "message": message}
 
 
+_LOGGED_FIELDS = ("host", "port", "network", "tls")
+
+
+def _loaded(store):
+    try:
+        return store.load()[0]
+    except Exception:  # noqa: BLE001 - unconfigured or invalid saved settings
+        return None
+
+
+async def _log_saved(previous, node):
+    """FEAT-LOG-1: NODE_SETTINGS_SAVED with host, port, network and TLS.
+    Username and password are never logged, only "credentials changed"."""
+    from backend import activity_log as activity
+    from backend.api.runtime import state
+
+    old = {k: getattr(previous, k) for k in _LOGGED_FIELDS} if previous else {}
+    new = {k: getattr(node, k) for k in _LOGGED_FIELDS}
+    changed = [k for k in _LOGGED_FIELDS if old.get(k) != new[k]]
+    credentials = previous is None or (previous.username, previous.password.get_secret_value()) != (
+        node.username, node.password.get_secret_value())
+    if not changed and not credentials:
+        return
+    new_value = {k: new[k] for k in changed}
+    if credentials:
+        new_value["credentials"] = "changed"
+    await activity.safe_write(state().db, activity.Entry(
+        activity.USER, "NODE_SETTINGS_SAVED",
+        "Node settings saved: " + ", ".join(changed + (["credentials"] if credentials else [])) + " changed",
+        "NODE_SETTINGS", None, {k: old.get(k) for k in changed} or None, new_value))
+
+
 def create_node_settings_router(store, active, on_saved=None):
     router = APIRouter(prefix="/api/node-settings")
     lock = asyncio.Lock()
@@ -89,12 +121,14 @@ def create_node_settings_router(store, active, on_saved=None):
         async with lock:
             try:
                 node = await candidate(request)
+                previous = _loaded(store)
                 store.save(node)
+                await _log_saved(previous, node)
                 if on_saved is not None:
                     await on_saved()
             except NodeSettingsError as exc:
                 return reply({"ok": False, "detail": str(exc)}, 400)
         return reply(store.view(active) | {"saved": True,
-                     "message": "Saved. Restart WAMS to activate changes for all workers."})
+                     "message": "Saved. Restart WAMS to activate the changes, also for background runs."})
 
     return router

@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, StrictBool
 from typing import Literal
 
 from backend.acquisitions.exchange_exit_service import refresh_unconfirmed_exit_blocks
+from backend import run_gate
 from backend.api.http_common import ApiError, body, reply, same_origin_ok
 from backend.api.security_input import canonical_txid
 from backend.reporting.dashboard import Reports, select, summary, utc_now, FILTERS
@@ -323,8 +324,13 @@ def create_dashboard_router(context, reports=None):
                    filters={}, years=payload.years, include_free_text=payload.include_free_text,
                    cancel=threading.Event(),
                    owner=tuple(id(v) for v in context()), stage='READING')
+        # FEAT-LOG-2b: an export reads the database for minutes at most and
+        # holds its snapshot; not while the activity log is cleared (409).
+        try:
+            job['task'] = run_gate.task(run_gate.EXPORT, lambda: run(job, payload, *context()))
+        except run_gate.ClearInProgress as exc:
+            return reply({'detail': str(exc)}, 409)
         jobs[handle] = job
-        job['task'] = asyncio.create_task(run(job, payload, *context()))
         job['expiry'] = asyncio.create_task(expire(handle))
         return reply(public(job), 202)
 

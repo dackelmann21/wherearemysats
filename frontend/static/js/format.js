@@ -298,6 +298,51 @@ window.Fmt = (function () {
       });
     });
   }
+  // FEAT-REUSE-1: reuse status per address, remembered from every API answer
+  // that carries it (address_reuse maps, Known Addresses rows, reuse lists).
+  // Safe to keep: a status never drops back (the local count only grows and a
+  // check never undercuts it).
+  var reuseCache = {};
+  function rememberReuse(data) {
+    if (!data || typeof data !== "object") return;
+    function put(info) { if (info && info.address && info.status) reuseCache[info.address] = info; }
+    if (data.address_reuse && typeof data.address_reuse === "object") {
+      Object.keys(data.address_reuse).forEach(function (a) { put(data.address_reuse[a]); });
+    }
+    if (Array.isArray(data)) data.forEach(function (r) { if (r && r.reuse) put(r.reuse); });
+    if (Array.isArray(data.items)) data.items.forEach(function (r) { if (r && r.local_count !== undefined) put(r); });
+    if (data.local_count !== undefined) put(data);
+  }
+  function reuseInfo(address) { return address ? reuseCache[address] || null : null; }
+  function reuseTitle(info) {
+    if (!info) return "";
+    var verified = info.status === "REUSED_VERIFIED" || info.status === "SINGLE_USE_VERIFIED";
+    var text = verified
+      ? "Received in " + info.count + " transactions (verified on-chain, block " + info.checked_height + ")"
+      : "Received in at least " + info.count + " transactions (known in WAMS)";
+    if (info.outdated) text += ". The check at block " + info.checked_height + " (" + info.verified_count + ") is outdated.";
+    return text;
+  }
+  // Badge "Reused" next to an address. The lower bound ("≥N", dashed) and the
+  // verified value ("N ✓", solid) differ in text and border, not only colour.
+  function reuseBadge(address) {
+    var info = reuseInfo(address);
+    if (!info || (info.status !== "REUSED_KNOWN" && info.status !== "REUSED_VERIFIED")) return "";
+    var verified = info.status === "REUSED_VERIFIED";
+    return ' <button type="button" class="reuse-badge ' + (verified ? "reuse-verified" : "reuse-known") +
+      '" data-reuse-address="' + esc(address) + '" title="' + esc(reuseTitle(info)) + '">Reused ' +
+      (verified ? info.count + " ✓" : "≥" + info.count) + "</button>";
+  }
+  // Badge click opens the address view (App.openAddress).
+  function bindReuse(container) {
+    container.querySelectorAll("[data-reuse-address]").forEach(function (el) {
+      el.addEventListener("click", function (ev) {
+        if (ev) { ev.stopPropagation(); if (ev.preventDefault) ev.preventDefault(); }
+        if (window.App && window.App.openAddress) window.App.openAddress(el.dataset.reuseAddress);
+      });
+    });
+  }
+
   function acquisitionBadge(state) {
     var descriptions = {
       ANCHORED: "All known relevant ancestry reaches documented Acquisition anchors; user assertions are not blockchain proof of acquisition or ownership.",
@@ -320,5 +365,7 @@ window.Fmt = (function () {
     deMoney: deMoney, de: de,
     acquisitionBadge: acquisitionBadge,
     shortOutpoint: shortOutpoint, copyBtn: copyBtn, copyText: copyText, bindCopy: bindCopy,
+    rememberReuse: rememberReuse, reuseInfo: reuseInfo, reuseTitle: reuseTitle, reuseBadge: reuseBadge,
+    bindReuse: bindReuse,
   };
 })();

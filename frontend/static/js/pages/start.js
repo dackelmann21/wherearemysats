@@ -466,7 +466,7 @@ window.StartPage = (function () {
     out.innerHTML =
       '<div class="panel">' +
       '  <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px">' +
-      '    <h2 style="margin:0">Outputs paying to ' + Fmt.esc(Fmt.shortAddress(res.address)) + "</h2>" +
+      '    <h2 style="margin:0">Outputs paying to ' + Fmt.esc(Fmt.shortAddress(res.address)) + "</h2>" + Fmt.reuseBadge(res.address) +
       '    <span class="status-tag IN_PROGRESS">' + sourceLabel + "</span>" +
       '    <button class="btn small" id="btn-addr-create">' + createLabel + "</button>" +
       "  </div>" +
@@ -477,6 +477,7 @@ window.StartPage = (function () {
       '    <button class="btn small" id="btn-addr-clear">Clear</button>' +
       "  </div>" +
       "</div>";
+    Fmt.bindReuse(out);  // FEAT-REUSE-1
 
     const selected = new Set();
     if (outputs.length === 1) selected.add(outputs[0].outpoint);

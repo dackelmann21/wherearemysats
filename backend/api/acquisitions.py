@@ -59,6 +59,8 @@ from backend.acquisitions.service import (
     retrace_acquisition as service_retrace_acquisition,
     update_acquisition as service_update_acquisition,
 )
+from backend import activity_watches as watches
+from backend.activity_log import bulk_summary, detail_note as activity_detail, tracked
 from backend.api.http_common import _check_sensitive
 from backend.api.runtime import state
 from backend.api.security_input import canonical_txid, detect_sensitive_input
@@ -128,7 +130,10 @@ async def create_acquisition_endpoint(payload: AcquisitionCreate) -> Acquisition
     _check_sensitive(payload.reference, "reference")
     _check_sensitive(payload.notes, "notes")
     try:
-        return await service_create_acquisition(srv.db, srv.engine, payload)
+        async with tracked(srv.db) as act:
+            since = await watches.max_id(srv.db, "acquisitions")
+            await watches.acquisitions(act, srv.db, "ACQUISITION_CREATED", "id > ?", (since,))
+            return await service_create_acquisition(srv.db, srv.engine, payload)
     except AcquisitionValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except AcquisitionDuplicateError as exc:
@@ -194,7 +199,9 @@ async def update_acquisition_endpoint(acq_id: int, payload: AcquisitionUpdate) -
     _check_sensitive(payload.reference, "reference")
     _check_sensitive(payload.notes, "notes")
     try:
-        return await service_update_acquisition(srv.db, srv.engine, acq_id, payload)
+        async with tracked(srv.db) as act:
+            await watches.acquisitions(act, srv.db, "ACQUISITION_UPDATED", "id = ?", (acq_id,))
+            return await service_update_acquisition(srv.db, srv.engine, acq_id, payload)
     except AcquisitionValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except AcquisitionDuplicateError as exc:
@@ -216,7 +223,10 @@ async def update_acquisition_endpoint(acq_id: int, payload: AcquisitionUpdate) -
 @router.delete("/api/acquisitions/{acq_id}", status_code=204)
 async def delete_acquisition_endpoint(acq_id: int) -> Response:
     srv = state()
-    if not await service_delete_acquisition(srv.db, acq_id):
+    async with tracked(srv.db) as act:
+        await watches.acquisitions(act, srv.db, "ACQUISITION_DELETED", "id = ?", (acq_id,))
+        deleted = await service_delete_acquisition(srv.db, acq_id)
+    if not deleted:
         raise HTTPException(status_code=404, detail="Acquisition not found.")
     return Response(status_code=204)
 
@@ -239,7 +249,13 @@ async def delete_all_acquisitions_endpoint() -> dict[str, int]:
     """
     srv = state()
     try:
-        result = await srv.db.delete_all_acquisitions()
+        async with tracked(srv.db) as act:
+            watch = await watches.acquisitions(act, srv.db, "ACQUISITION_DELETED", "1 = 1")
+            result = await srv.db.delete_all_acquisitions()
+            act.summary(lambda scope: bulk_summary(
+                "ACQUISITIONS_DELETED_ALL", "ACQUISITION",
+                "All Acquisitions deleted: " + watches.count_text(watch.total, "Acquisition")
+                + activity_detail(watch), {k: v for k, v in dict(result).items() if isinstance(v, int)}))
     except Exception:
         logger.exception("delete all acquisitions failed")
         raise HTTPException(status_code=500, detail="Failed to delete acquisitions.")
@@ -251,7 +267,9 @@ async def delete_all_acquisitions_endpoint() -> dict[str, int]:
 async def retrace_acquisition_endpoint(acq_id: int) -> Acquisition:
     srv = state()
     try:
-        return await service_retrace_acquisition(srv.db, srv.engine, acq_id)
+        async with tracked(srv.db) as act:
+            await watches.acquisition_status(act, srv.db, acq_id)
+            return await service_retrace_acquisition(srv.db, srv.engine, acq_id)
     except RpcError as exc:
         if "not found" in str(exc).lower():
             raise HTTPException(status_code=404, detail="Acquisition not found.") from exc
@@ -280,7 +298,10 @@ async def disposal_candidates_endpoint(acq_id: int) -> list[DisposalCandidate]:
 async def create_disposal_endpoint(payload: DisposalCreate) -> Disposal:
     srv = state()
     _check_sensitive(payload.broker, "broker")
-    return await create_disposal(srv.db, srv.engine, payload)
+    async with tracked(srv.db) as act:
+        since = await watches.max_id(srv.db, "disposals")
+        await watches.disposals(act, srv.db, "DISPOSAL_CREATED", "id > ?", (since,))
+        return await create_disposal(srv.db, srv.engine, payload)
 
 
 @router.get("/api/disposals", response_model=list[Disposal])
@@ -301,13 +322,17 @@ async def update_disposal_endpoint(
 ) -> Disposal:
     srv = state()
     _check_sensitive(payload.broker, "broker")
-    return await update_disposal(srv.db, srv.engine, disposal_id, payload)
+    async with tracked(srv.db) as act:
+        await watches.disposals(act, srv.db, "DISPOSAL_UPDATED", "id = ?", (disposal_id,))
+        return await update_disposal(srv.db, srv.engine, disposal_id, payload)
 
 
 @router.delete("/api/disposals/{disposal_id}", status_code=204)
 async def delete_disposal_endpoint(disposal_id: int) -> Response:
     srv = state()
-    await delete_disposal(srv.db, disposal_id)
+    async with tracked(srv.db) as act:
+        await watches.disposals(act, srv.db, "DISPOSAL_DELETED", "id = ?", (disposal_id,))
+        await delete_disposal(srv.db, disposal_id)
     return Response(status_code=204)
 
 
@@ -343,7 +368,11 @@ async def exchange_exit_candidates_endpoint(
         candidates = await build_exchange_exit_candidates(
             srv.db, srv.engine, acquisition, load_errors=load_errors
         )
-        return ExchangeExitCandidateList(candidates=candidates, load_errors=load_errors)
+        from backend.reuse.model import annotations
+        addresses = {getattr(x, "address", None) for c in candidates
+                     for x in list(getattr(c, "inputs", []) or []) + list(getattr(c, "outputs", []) or [])}
+        return ExchangeExitCandidateList(candidates=candidates, load_errors=load_errors,
+                                         address_reuse=await annotations(srv.db, addresses))
     except ReadBudgetExceeded as exc:
         raise HTTPException(
             status_code=503, detail="Exit candidate provenance unavailable; please retry."
@@ -355,7 +384,10 @@ async def create_exchange_exit_endpoint(payload: ExchangeExitCreate) -> Exchange
     srv = state()
     _check_sensitive(payload.broker, "broker")
     try:
-        return await create_exchange_exit(srv.db, srv.engine, payload)
+        async with tracked(srv.db) as act:
+            since = await watches.max_id(srv.db, "exchange_exits")
+            await watches.exits(act, srv.db, "EXIT_CONFIRMED", "id > ?", (since,))
+            return await create_exchange_exit(srv.db, srv.engine, payload)
     except ExchangeExitValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except ExchangeExitConflictError as exc:
@@ -415,7 +447,9 @@ async def update_exchange_exit_endpoint(
     srv = state()
     _check_sensitive(payload.broker, "broker")
     try:
-        return await update_exchange_exit(srv.db, srv.engine, exit_id, payload)
+        async with tracked(srv.db) as act:
+            await watches.exits(act, srv.db, "EXIT_UPDATED", "id = ?", (exit_id,))
+            return await update_exchange_exit(srv.db, srv.engine, exit_id, payload)
     except ExchangeExitNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ExchangeExitValidationError as exc:
@@ -427,7 +461,10 @@ async def update_exchange_exit_endpoint(
 @router.delete("/api/exchange-exits/{exit_id}", status_code=204)
 async def delete_exchange_exit_endpoint(exit_id: int) -> Response:
     srv = state()
-    if not await delete_exchange_exit(srv.db, exit_id):
+    async with tracked(srv.db) as act:
+        await watches.exits(act, srv.db, "EXIT_DELETED", "id = ?", (exit_id,))
+        deleted = await delete_exchange_exit(srv.db, exit_id)
+    if not deleted:
         raise HTTPException(status_code=404, detail="Exchange Exit not found.")
     return Response(status_code=204)
 
@@ -607,9 +644,43 @@ async def acquisitions_csv_import_endpoint(
     parsed, prepared = await _parse_and_preview_rows(
         content, payload.selections, payload.default_source)
     requested = {int(line) for line in payload.lines}
+    async with tracked(srv.db) as act:
+        since = await watches.max_id(srv.db, "acquisitions")
+        created = await watches.acquisitions(act, srv.db, "ACQUISITION_CREATED", "id > ?", (since,))
+        fill_ids = [rr.existing_acquisition_id for rr, _p in prepared
+                    if rr.line in requested and rr.status == AcquisitionImportRowStatus.SOURCE_FILL
+                    and rr.existing_acquisition_id is not None]
+        clause, fill_params = watches._in(fill_ids)
+        filled = await watches.acquisitions(act, srv.db, "ACQUISITION_UPDATED",
+                                            f"id IN ({clause}) AND id <= ?", (*fill_params, since))
+        imported, failed = await _import_rows(srv, prepared, requested)
+        act.summary(lambda scope: None if not (created.total or filled.total) else bulk_summary(
+            "ACQUISITION_IMPORT", "ACQUISITION",
+            f"CSV import: {watches.count_text(created.total, 'Acquisition')} created, "
+            f"{watches.count_text(filled.total, 'source')} filled" + activity_detail(created),
+            {"imported": imported, "source_fills": filled.total, "failed": failed,
+             "rows": len(prepared)}))
+    counts = _preview_counts(prepared)
+    return AcquisitionImportResult(
+        total=len(prepared),
+        ready=counts["ready"],
+        imported=imported,
+        duplicates=counts["duplicates"],
+        invalid=counts["invalid"],
+        review_required=counts["review_required"],
+        failed=failed,
+        source_fills=counts["source_fills"],
+        delimiter=parsed.delimiter,
+        header_columns=parsed.header_columns,
+        ignored_columns=parsed.ignored_columns,
+        rows=[rr for rr, _p in prepared],
+    )
+
+
+async def _import_rows(srv, prepared, requested):
+    """Create / source-fill the requested rows (the unchanged import loop)."""
     imported = 0
     failed = 0
-
     for rr, create_payload in prepared:
         if rr.line not in requested or create_payload is None:
             continue
@@ -657,19 +728,4 @@ async def acquisitions_csv_import_endpoint(
             rr.status = AcquisitionImportRowStatus.IMPORTED
             rr.acquisition_id = acq.id
             rr.trace_id = acq.trace_id
-
-    counts = _preview_counts(prepared)
-    return AcquisitionImportResult(
-        total=len(prepared),
-        ready=counts["ready"],
-        imported=imported,
-        duplicates=counts["duplicates"],
-        invalid=counts["invalid"],
-        review_required=counts["review_required"],
-        failed=failed,
-        source_fills=counts["source_fills"],
-        delimiter=parsed.delimiter,
-        header_columns=parsed.header_columns,
-        ignored_columns=parsed.ignored_columns,
-        rows=[rr for rr, _p in prepared],
-    )
+    return imported, failed

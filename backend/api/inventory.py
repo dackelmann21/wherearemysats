@@ -61,6 +61,9 @@ async def documentation_coverage_endpoint(request: Request, response: Response,
                 and (wallet is None or any(m['wallet_id'] == wallet for m in u['wallet_matches']))]
             result['coverage_totals'] = enriched['coverage_totals']
             result['classification_version'] = enriched['classification_version']
+            from backend.reuse.model import annotations as reuse_annotations
+            result['address_reuse'] = await reuse_annotations(
+                srv.db, [u.get('address') for u in result['utxos']])
             return InventoryReport(**result)
         # Filter only the detail rows, keeping the global population/summary.
         # Never mutate the shared single-flight result for another caller.

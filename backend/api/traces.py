@@ -36,6 +36,10 @@ from backend.api.http_common import (
     _ownership_custody_conflict_model,
     _validate_txid,
 )
+from backend import activity_log as activity
+from backend import run_gate
+from backend import activity_watches as watches
+from backend.activity_log import bulk_summary, detail_note as activity_detail, tracked
 from backend.api.runtime import state
 from backend.custody import candidates as custody_candidates
 from backend.custody import detect as custody_detect
@@ -140,7 +144,8 @@ async def get_transaction(
     from backend.reporting.origin_resolution import OriginResolutions
     (await OriginResolutions.load(srv.db)).enrich(tx.outputs)
     await _attach_spending_txids(srv, tx.outputs)
-    return tx
+    # FEAT-REUSE-1: on a copy, never on the engine's shared cached object.
+    return tx.model_copy(update={"address_reuse": await _reuse_of([tx])})
 
 
 SPENDER_LOOKUP_TIMEOUT = 5.0
@@ -311,109 +316,114 @@ async def reverse_address_scan_abort(job_id: int) -> AddressScanJob:
 @router.post("/api/traces", status_code=201)
 async def create_trace(payload: TraceCreate) -> Response:
     srv = state()
-    txid = _validate_txid(payload.start_txid)
-    _check_sensitive(payload.name, "name")
-    _check_sensitive(payload.start_address, "address")
-    if payload.start_vout is not None and payload.start_vout < 0:
-        raise HTTPException(status_code=400, detail="VOUT must be >= 0.")
+    async with tracked(srv.db) as act:
+        since = await watches.max_id(srv.db, 'traces')
+        await watches.traces(act, srv.db, 'TRACE_CREATED', 'id > ?', (since,))
+        txid = _validate_txid(payload.start_txid)
+        _check_sensitive(payload.name, "name")
+        _check_sensitive(payload.start_address, "address")
+        if payload.start_vout is not None and payload.start_vout < 0:
+            raise HTTPException(status_code=400, detail="VOUT must be >= 0.")
 
-    mode = (payload.trace_mode or TraceMode.FORWARD_PROVENANCE).strip().upper()
-    if mode not in (
-        TraceMode.FORWARD_PROVENANCE,
-        TraceMode.BLOCKCHAIN_ANALYSIS,
-        TraceMode.REVERSE_PROVENANCE,
-        TraceMode.BLOCKCHAIN_ANALYSIS_REVERSE,
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail=f"Trace mode '{mode}' is not available yet.",
-        )
-
-    is_reverse = mode in (
-        TraceMode.REVERSE_PROVENANCE,
-        TraceMode.BLOCKCHAIN_ANALYSIS_REVERSE,
-    )
-
-    if mode in (
-        TraceMode.BLOCKCHAIN_ANALYSIS,
-        TraceMode.BLOCKCHAIN_ANALYSIS_REVERSE,
-        TraceMode.REVERSE_PROVENANCE,
-    ):
-        # Validate the start outpoint synchronously (same RPC checks the
-        # walker would make); then hand the expensive walk to the background
-        # worker and return 202 so the request never blocks on it.
-        try:
-            start_tx = await srv.engine.load_transaction(txid)
-        except RpcError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-        # Reverse modes anchor on one exact outpoint: start_vout is required
-        # and the output must exist. OP_RETURN / provably unspendable outputs
-        # are not legitimate personal-trace / ancestry targets.
-        target_out = None
-        if payload.start_vout is not None:
-            target_out = next(
-                (o for o in start_tx.outputs if o.vout == payload.start_vout), None
-            )
-            if target_out is None:
-                raise HTTPException(
-                    status_code=400,
-                    detail="The supplied VOUT does not exist in this transaction.",
-                )
-        if is_reverse and payload.start_vout is None:
+        mode = (payload.trace_mode or TraceMode.FORWARD_PROVENANCE).strip().upper()
+        if mode not in (
+            TraceMode.FORWARD_PROVENANCE,
+            TraceMode.BLOCKCHAIN_ANALYSIS,
+            TraceMode.REVERSE_PROVENANCE,
+            TraceMode.BLOCKCHAIN_ANALYSIS_REVERSE,
+        ):
             raise HTTPException(
                 status_code=400,
-                detail="Reverse modes require an exact TXID:VOUT target (start_vout).",
+                detail=f"Trace mode '{mode}' is not available yet.",
             )
-        if is_reverse and target_out is not None:
-            script_type = (target_out.script_type or "").lower()
-            script_pubkey = target_out.script_pubkey or ""
-            if script_type == "nulldata" or script_pubkey.startswith("6a"):
+
+        is_reverse = mode in (
+            TraceMode.REVERSE_PROVENANCE,
+            TraceMode.BLOCKCHAIN_ANALYSIS_REVERSE,
+        )
+
+        if mode in (
+            TraceMode.BLOCKCHAIN_ANALYSIS,
+            TraceMode.BLOCKCHAIN_ANALYSIS_REVERSE,
+            TraceMode.REVERSE_PROVENANCE,
+        ):
+            # Validate the start outpoint synchronously (same RPC checks the
+            # walker would make); then hand the expensive walk to the background
+            # worker and return 202 so the request never blocks on it.
+            try:
+                start_tx = await srv.engine.load_transaction(txid)
+            except RpcError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+            # Reverse modes anchor on one exact outpoint: start_vout is required
+            # and the output must exist. OP_RETURN / provably unspendable outputs
+            # are not legitimate personal-trace / ancestry targets.
+            target_out = None
+            if payload.start_vout is not None:
+                target_out = next(
+                    (o for o in start_tx.outputs if o.vout == payload.start_vout), None
+                )
+                if target_out is None:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="The supplied VOUT does not exist in this transaction.",
+                    )
+            if is_reverse and payload.start_vout is None:
                 raise HTTPException(
                     status_code=400,
-                    detail="OP_RETURN / provably unspendable outputs cannot be used "
-                           "as reverse trace targets.",
+                    detail="Reverse modes require an exact TXID:VOUT target (start_vout).",
                 )
+            if is_reverse and target_out is not None:
+                script_type = (target_out.script_type or "").lower()
+                script_pubkey = target_out.script_pubkey or ""
+                if script_type == "nulldata" or script_pubkey.startswith("6a"):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="OP_RETURN / provably unspendable outputs cannot be used "
+                               "as reverse trace targets.",
+                    )
 
-        trace = await srv.db.create_trace(
+            trace = await srv.db.create_trace(
+                name=payload.name,
+                start_txid=txid,
+                start_address=payload.start_address,
+                start_vout=payload.start_vout,
+                trace_mode=mode,
+            )
+            job = await srv.db.create_analysis_job(trace.id, operation="CREATE")
+            try:
+                srv.analysis_worker.submit(
+                    job_id=job["id"], trace_id=trace.id, operation="CREATE"
+                )
+            except Exception:
+                logger.exception("failed to submit analysis job for trace %d", trace.id)
+                await activity.job_finished(srv.db, "ANALYSIS_JOB_RUN", f"Analysis job for trace #{trace.id} "
+                                            "failed: Analysis worker is unavailable.", False, "TRACE", str(trace.id))
+                await srv.db.update_analysis_job_state(
+                    job["id"], "FAILED", error_summary="Analysis worker is unavailable. Please retry."
+                )
+                await srv.db.update_trace(trace.id, status="ERROR")
+                job = await srv.db.get_analysis_job(job["id"])
+
+            return JSONResponse(
+                status_code=202,
+                content=TraceCreateResponse(
+                    id=trace.id,
+                    trace_id=trace.id,
+                    trace_mode=trace.trace_mode,
+                    status="IN_PROGRESS",
+                    analysis_job=AnalysisJob(**job),
+                ).model_dump(),
+            )
+
+        # Forward Provenance: synchronous walk on the request path (unchanged).
+        trace, _walk = await srv.engine.create_trace(
             name=payload.name,
             start_txid=txid,
             start_address=payload.start_address,
             start_vout=payload.start_vout,
-            trace_mode=mode,
         )
-        job = await srv.db.create_analysis_job(trace.id, operation="CREATE")
-        try:
-            srv.analysis_worker.submit(
-                job_id=job["id"], trace_id=trace.id, operation="CREATE"
-            )
-        except Exception:
-            logger.exception("failed to submit analysis job for trace %d", trace.id)
-            await srv.db.update_analysis_job_state(
-                job["id"], "FAILED", error_summary="Analysis worker is unavailable. Please retry."
-            )
-            await srv.db.update_trace(trace.id, status="ERROR")
-            job = await srv.db.get_analysis_job(job["id"])
-
-        return JSONResponse(
-            status_code=202,
-            content=TraceCreateResponse(
-                id=trace.id,
-                trace_id=trace.id,
-                trace_mode=trace.trace_mode,
-                status="IN_PROGRESS",
-                analysis_job=AnalysisJob(**job),
-            ).model_dump(),
-        )
-
-    # Forward Provenance: synchronous walk on the request path (unchanged).
-    trace, _walk = await srv.engine.create_trace(
-        name=payload.name,
-        start_txid=txid,
-        start_address=payload.start_address,
-        start_vout=payload.start_vout,
-    )
-    return JSONResponse(status_code=201, content=trace.model_dump())
+        return JSONResponse(status_code=201, content=trace.model_dump())
 
 
 @router.get("/api/traces")
@@ -425,8 +435,13 @@ async def list_traces() -> list[Trace]:
 @router.delete("/api/traces", status_code=204)
 async def delete_all_traces() -> Response:
     srv = state()
-    await srv.db.delete_all_traces()
-    return Response(status_code=204)
+    async with tracked(srv.db) as act:
+        watch = await watches.traces(act, srv.db, 'TRACE_DELETED', '1 = 1')
+        act.summary(lambda scope: None if not watch.total else bulk_summary(
+            'TRACES_DELETED_ALL', 'TRACE', 'All traces deleted: ' + watches.count_text(watch.total, 'trace')
+            + activity_detail(watch), {'deleted': watch.total}))
+        await srv.db.delete_all_traces()
+        return Response(status_code=204)
 
 
 @router.post("/api/traces/rerun-all", status_code=202)
@@ -461,7 +476,18 @@ async def get_trace(trace_id: int, response: Response) -> FullTrace:
 
     full = await _build_full_trace(trace, srv.engine)
     full.unresolved_count = await srv.db.get_latest_finished_unresolved_count(trace_id)
+    full.address_reuse = await _reuse_of(full.transactions, full.outpoints)
     return full
+
+
+async def _reuse_of(transactions, outputs=()):
+    """FEAT-REUSE-1: reuse status of every address of these transactions."""
+    from backend.reuse.model import annotations
+    addresses = {o.address for o in outputs if o.address}
+    for tx in transactions:
+        addresses |= {o.address for o in tx.outputs if o.address}
+        addresses |= {i.address for i in tx.inputs if getattr(i, "address", None)}
+    return await annotations(state().db, addresses)
 
 
 @router.delete("/api/traces/{trace_id}", status_code=204)
@@ -470,8 +496,10 @@ async def delete_trace(trace_id: int) -> Response:
     trace = await srv.db.get_trace(trace_id)
     if not trace:
         raise HTTPException(status_code=404, detail="Trace not found.")
-    await srv.db.delete_trace(trace_id)
-    return Response(status_code=204)
+    async with tracked(srv.db) as act:
+        await watches.traces(act, srv.db, 'TRACE_DELETED', 'id = ?', (trace_id,))
+        await srv.db.delete_trace(trace_id)
+        return Response(status_code=204)
 
 
 @router.post("/api/traces/{trace_id}/select")
@@ -482,35 +510,37 @@ async def select_outputs(trace_id: int, payload: OutpointsRequest) -> dict[str, 
     if not trace:
         raise HTTPException(status_code=404, detail="Trace not found.")
     txid = _validate_txid(payload.txid)
+    async with tracked(srv.db) as act:
+        await watches.ownership(act, srv.db, [(txid, v) for v in payload.vouts if v >= 0])
 
-    tx = await srv.engine.load_transaction(txid)
-    valid = {o.vout for o in tx.outputs}
-    for v in payload.vouts:
-        if v not in valid:
-            raise HTTPException(status_code=400, detail=f"VOUT {v} does not exist in this transaction.")
+        tx = await srv.engine.load_transaction(txid)
+        valid = {o.vout for o in tx.outputs}
+        for v in payload.vouts:
+            if v not in valid:
+                raise HTTPException(status_code=400, detail=f"VOUT {v} does not exist in this transaction.")
 
-    for v in payload.vouts:
-        await srv.engine.classify_output(
-            trace_id,
-            txid,
-            v,
-            "OWNED",
-            classification_source="USER",
-            announce=False,
-        )
+        for v in payload.vouts:
+            await srv.engine.classify_output(
+                trace_id,
+                txid,
+                v,
+                "OWNED",
+                classification_source="USER",
+                announce=False,
+            )
 
-    # Forward Provenance re-walks synchronously here. Analysis / reverse modes
-    # own their traversal on the background worker and never use this path
-    # (reverse traces anchor on one exact outpoint at creation).
-    if trace.trace_mode in (
-        TraceMode.BLOCKCHAIN_ANALYSIS,
-        TraceMode.BLOCKCHAIN_ANALYSIS_REVERSE,
-        TraceMode.REVERSE_PROVENANCE,
-    ):
-        return {"message": f"{len(payload.vouts)} output(s) selected."}
+        # Forward Provenance re-walks synchronously here. Analysis / reverse modes
+        # own their traversal on the background worker and never use this path
+        # (reverse traces anchor on one exact outpoint at creation).
+        if trace.trace_mode in (
+            TraceMode.BLOCKCHAIN_ANALYSIS,
+            TraceMode.BLOCKCHAIN_ANALYSIS_REVERSE,
+            TraceMode.REVERSE_PROVENANCE,
+        ):
+            return {"message": f"{len(payload.vouts)} output(s) selected."}
 
-    walk = await srv.engine.continue_trace(trace_id)
-    return {"message": f"{len(payload.vouts)} output(s) selected.", "walk": walk}
+        walk = await srv.engine.continue_trace(trace_id)
+        return {"message": f"{len(payload.vouts)} output(s) selected.", "walk": walk}
 
 
 async def _register_owned_output_address(txid, vout, payload):
@@ -572,6 +602,20 @@ async def _remove_address_confirmation(txid, vout, payload):
         logger.info("known address confirmation removed for %s:%d before reclassification", txid, vout)
 
 
+async def _classification_watches(act, txid, vout):
+    """FEAT-LOG-1: the user's classification of one output, the address
+    confirmation it may record and an address confirmation it may remove."""
+    srv = state()
+    await watches.ownership(act, srv.db, [(txid, vout)] if vout >= 0 else [])
+    output = await srv.db.get_outpoint(txid, vout) if vout >= 0 else None
+    if output and output.get("address"):
+        await watches.evidence(act, srv.db, {"created": "ADDRESS_CONFIRMED"},
+                               "address = ? AND source = 'USER_CONFIRMED'", (output["address"],))
+        await watches.known_addresses(act, srv.db, {"deleted": "ADDRESS_DELETED",
+                                                    "changed": "ADDRESS_KEY_ACCESS_CHANGED"},
+                                      "address = ?", (output["address"],))
+
+
 async def _classified(txid, vout, result):
     """Classification result plus the effective ownership, so an override by an
     address confirmation is never silent (FIX-OWN-1)."""
@@ -582,17 +626,19 @@ async def _classified(txid, vout, result):
 async def classify_saved_outpoint(txid: str, vout: int, payload: ClassificationUpdate):
     srv = state()
     txid = _validate_txid(txid)
-    if vout < 0 or not await srv.db.get_outpoint(txid, vout):
-        raise HTTPException(status_code=404, detail="Cached output not found.")
-    existing = await srv.db.get_ownership(txid, vout)
-    if existing and existing['ownership_status'] == 'CUSTODIAL_DEPOSIT':
-        raise HTTPException(status_code=409, detail="Use the trace custody workflow for custody decisions.")
-    _check_manual_classification(payload)
-    await _register_owned_output_address(txid, vout, payload)
-    await _remove_address_confirmation(txid, vout, payload)
-    return await _classified(txid, vout, await srv.engine.classify_output(None, txid, vout, payload.ownership_status,
-        classification_source=payload.classification_source, wallet_name=payload.wallet_name,
-        confidence=payload.confidence, announce=False))
+    async with tracked(srv.db) as act:
+        await _classification_watches(act, txid, vout)
+        if vout < 0 or not await srv.db.get_outpoint(txid, vout):
+            raise HTTPException(status_code=404, detail="Cached output not found.")
+        existing = await srv.db.get_ownership(txid, vout)
+        if existing and existing['ownership_status'] == 'CUSTODIAL_DEPOSIT':
+            raise HTTPException(status_code=409, detail="Use the trace custody workflow for custody decisions.")
+        _check_manual_classification(payload)
+        await _register_owned_output_address(txid, vout, payload)
+        await _remove_address_confirmation(txid, vout, payload)
+        return await _classified(txid, vout, await srv.engine.classify_output(None, txid, vout, payload.ownership_status,
+            classification_source=payload.classification_source, wallet_name=payload.wallet_name,
+            confidence=payload.confidence, announce=False))
 
 
 @router.post("/api/traces/{trace_id}/outpoints/{txid}/{vout}/classify")
@@ -601,25 +647,38 @@ async def classify_outpoint(
 ) -> dict[str, Any]:
     srv = state()
     txid = _validate_txid(txid)
-    trace = await srv.db.get_trace(trace_id)
-    if not trace:
-        raise HTTPException(status_code=404, detail="Trace not found.")
+    async with tracked(srv.db) as act:
+        await _classification_watches(act, txid, vout)
+        trace = await srv.db.get_trace(trace_id)
+        if not trace:
+            raise HTTPException(status_code=404, detail="Trace not found.")
 
-    if vout < 0:
-        raise HTTPException(status_code=400, detail="VOUT must be >= 0.")
-    _check_manual_classification(payload)
+        if vout < 0:
+            raise HTTPException(status_code=400, detail="VOUT must be >= 0.")
+        _check_manual_classification(payload)
 
-    # Reverse modes run their walks on the background worker. Classification
-    # only writes evidence here; the walk extends when the user presses
-    # Re-check / continue (async 202). Never trigger the engine's synchronous
-    # forward re-walk for a reverse trace.
-    await _register_owned_output_address(txid, vout, payload)
-    await _remove_address_confirmation(txid, vout, payload)
+        # Reverse modes run their walks on the background worker. Classification
+        # only writes evidence here; the walk extends when the user presses
+        # Re-check / continue (async 202). Never trigger the engine's synchronous
+        # forward re-walk for a reverse trace.
+        await _register_owned_output_address(txid, vout, payload)
+        await _remove_address_confirmation(txid, vout, payload)
 
-    if trace.trace_mode in (
-        TraceMode.REVERSE_PROVENANCE,
-        TraceMode.BLOCKCHAIN_ANALYSIS_REVERSE,
-    ):
+        if trace.trace_mode in (
+            TraceMode.REVERSE_PROVENANCE,
+            TraceMode.BLOCKCHAIN_ANALYSIS_REVERSE,
+        ):
+            return await _classified(txid, vout, await srv.engine.classify_output(
+                trace_id,
+                txid,
+                vout,
+                payload.ownership_status,
+                classification_source=payload.classification_source,
+                wallet_name=payload.wallet_name,
+                confidence=payload.confidence,
+                announce=False,
+            ))
+
         return await _classified(txid, vout, await srv.engine.classify_output(
             trace_id,
             txid,
@@ -628,18 +687,7 @@ async def classify_outpoint(
             classification_source=payload.classification_source,
             wallet_name=payload.wallet_name,
             confidence=payload.confidence,
-            announce=False,
         ))
-
-    return await _classified(txid, vout, await srv.engine.classify_output(
-        trace_id,
-        txid,
-        vout,
-        payload.ownership_status,
-        classification_source=payload.classification_source,
-        wallet_name=payload.wallet_name,
-        confidence=payload.confidence,
-    ))
 
 
 @router.post("/api/traces/{trace_id}/continue")
@@ -663,6 +711,8 @@ async def continue_trace(trace_id: int) -> dict[str, Any]:
             srv.analysis_worker.submit(job_id=job["id"], trace_id=trace_id, operation="CONTINUE")
         except Exception:
             logger.exception("failed to submit re-check job for trace %d", trace_id)
+            await activity.job_finished(srv.db, "ANALYSIS_JOB_RUN", f"Analysis job for trace #{trace_id} "
+                                        "failed: Analysis worker is unavailable.", False, "TRACE", str(trace_id))
             await srv.db.update_analysis_job_state(
                 job["id"], "FAILED", error_summary="Analysis worker is unavailable. Please retry."
             )
@@ -672,7 +722,23 @@ async def continue_trace(trace_id: int) -> dict[str, Any]:
             status_code=202,
             content=AnalysisJobEnqueued(message="Re-check scheduled.", analysis_job=AnalysisJob(**job)).model_dump(),
         )
-    walk = await srv.engine.continue_trace(trace_id)
+    # FEAT-LOG-1: the synchronous Forward Provenance re-check is a run, too.
+    # FEAT-LOG-2b: not while the activity log is cleared (ClearInProgress, 409).
+    from backend.tracing.rerun import failure_reason
+    with run_gate.run(run_gate.TRACE_RECHECK):
+        await activity.job_started(srv.db, "TRACE_RECHECK_RUN", f"Re-check of trace #{trace_id} started",
+                                   "TRACE", str(trace_id))
+        try:
+            walk = await srv.engine.continue_trace(trace_id)
+        except Exception as exc:
+            await activity.job_finished(srv.db, "TRACE_RECHECK_RUN",
+                                        f"Re-check of trace #{trace_id} failed: {failure_reason(exc)}",
+                                        False, "TRACE", str(trace_id))
+            raise
+        live = await srv.db.get_trace(trace_id)
+        await activity.job_finished(srv.db, "TRACE_RECHECK_RUN",
+                                    f"Re-check of trace #{trace_id} complete ({live.status if live else 'deleted'})",
+                                    True, "TRACE", str(trace_id), {"status": live.status if live else None})
     return {"walk": walk}
 
 
@@ -747,6 +813,8 @@ async def follow_output(trace_id: int, payload: AnalysisFollowRequest) -> dict[s
         )
     except Exception:
         logger.exception("failed to submit follow job for trace %d", trace_id)
+        await activity.job_finished(srv.db, "ANALYSIS_JOB_RUN", f"Analysis job for trace #{trace_id} "
+                                    "failed: Analysis worker is unavailable.", False, "TRACE", str(trace_id))
         await srv.db.update_analysis_job_state(
             job["id"], "FAILED", error_summary="Analysis worker is unavailable. Please retry."
         )
@@ -931,8 +999,10 @@ async def add_annotation(payload: dict[str, Any]) -> Annotation:
         raise HTTPException(status_code=400, detail="entity_id is required.")
     _check_sensitive(entity_id)
     _check_sensitive(note, "note")
+    async with tracked(srv.db) as act:
+        await watches.annotations(act, srv.db, await watches.max_id(srv.db, 'annotations'))
 
-    return await srv.db.add_annotation(entity_type, entity_id, tag, note)
+        return await srv.db.add_annotation(entity_type, entity_id, tag, note)
 
 
 @router.get("/api/annotations")
@@ -1538,39 +1608,41 @@ async def create_custodial_boundary(
     tx = await _require_outpoint(txid, payload.vout)
     _check_sensitive(payload.service_name, "service_name")
     _check_sensitive(payload.note, "note")
+    async with tracked(srv.db) as act:
+        await watches.custodial_boundaries(act, srv.db, 'CUSTODY_BOUNDARY_SET', trace_id)
 
-    await srv.engine.classify_output(
-        trace_id,
-        txid,
-        payload.vout,
-        "CUSTODIAL_DEPOSIT",
-        classification_source="USER",
-        announce=False,
-    )
-    boundary = await srv.db.create_custodial_boundary(
-        trace_id,
-        txid,
-        payload.vout,
-        service_name=payload.service_name or "",
-        note=payload.note,
-    )
-    # Ownership that only existed because exact lineage was propagated through
-    # this boundary must be re-evaluated before the graph is rebuilt.
-    reset = await srv.engine.repair_downstream_ownership(
-        trace_id, txid, payload.vout
-    )
-    walk = await srv.engine.continue_trace(trace_id)
-    return {
-        "boundary": {
-            "id": boundary["id"], "trace_id": boundary["trace_id"],
-            "txid": boundary["txid"], "vout": boundary["vout"],
-            "service_name": boundary.get("service_name") or "",
-            "note": boundary.get("note"),
-            "created_at": str(boundary.get("created_at") or ""),
-        },
-        "reset_outpoints": reset,
-        "walk": walk,
-    }
+        await srv.engine.classify_output(
+            trace_id,
+            txid,
+            payload.vout,
+            "CUSTODIAL_DEPOSIT",
+            classification_source="USER",
+            announce=False,
+        )
+        boundary = await srv.db.create_custodial_boundary(
+            trace_id,
+            txid,
+            payload.vout,
+            service_name=payload.service_name or "",
+            note=payload.note,
+        )
+        # Ownership that only existed because exact lineage was propagated through
+        # this boundary must be re-evaluated before the graph is rebuilt.
+        reset = await srv.engine.repair_downstream_ownership(
+            trace_id, txid, payload.vout
+        )
+        walk = await srv.engine.continue_trace(trace_id)
+        return {
+            "boundary": {
+                "id": boundary["id"], "trace_id": boundary["trace_id"],
+                "txid": boundary["txid"], "vout": boundary["vout"],
+                "service_name": boundary.get("service_name") or "",
+                "note": boundary.get("note"),
+                "created_at": str(boundary.get("created_at") or ""),
+            },
+            "reset_outpoints": reset,
+            "walk": walk,
+        }
 
 
 @router.delete("/api/traces/{trace_id}/custodial-boundaries/{boundary_id}", status_code=204)
@@ -1580,10 +1652,13 @@ async def delete_custodial_boundary(trace_id: int, boundary_id: int) -> Response
     boundary = await srv.db.get_custodial_boundary_by_id(boundary_id)
     if not boundary or int(boundary["trace_id"]) != trace_id:
         raise HTTPException(status_code=404, detail="Boundary not found.")
-    await srv.engine.remove_custodial_classification(
-        trace_id, boundary["txid"], int(boundary["vout"])
-    )
-    return Response(status_code=204)
+    async with tracked(srv.db) as act:
+        await watches.ownership(act, srv.db, [(boundary['txid'], int(boundary['vout']))],
+                                 'CUSTODY_BOUNDARY_REMOVED', watches.custody_removed_summary)
+        await srv.engine.remove_custodial_classification(
+            trace_id, boundary["txid"], int(boundary["vout"])
+        )
+        return Response(status_code=204)
 
 
 @router.delete(
@@ -1604,8 +1679,11 @@ async def delete_outpoint_custody_classification(
     await _get_trace_or_404(trace_id)
     txid = _validate_txid(txid)
     await _require_outpoint(txid, vout)
-    await srv.engine.remove_custodial_classification(trace_id, txid, vout)
-    return Response(status_code=204)
+    async with tracked(srv.db) as act:
+        await watches.ownership(act, srv.db, [(txid, vout)], 'CUSTODY_BOUNDARY_REMOVED',
+                                 watches.custody_removed_summary)
+        await srv.engine.remove_custodial_classification(trace_id, txid, vout)
+        return Response(status_code=204)
 
 
 @router.get(
@@ -1650,27 +1728,30 @@ async def decline_custodial_suggestion(
     _check_sensitive(payload.note, "note")
     if payload.confidence not in ("strong", "likely"):
         raise HTTPException(status_code=400, detail="Confidence must be 'strong' or 'likely'.")
+    async with tracked(srv.db) as act:
+        await watches.custodial_dismissals(act, srv.db, {'created': 'CUSTODY_SUGGESTION_DECLINED',
+                                                         'changed': 'CUSTODY_SUGGESTION_DECLINED'}, trace_id)
 
-    row = await srv.db.create_custodial_dismissal(
-        trace_id,
-        txid,
-        vout,
-        reasons=payload.reasons,
-        confidence=payload.confidence,
-        service_name=payload.service_name,
-        note=payload.note,
-    )
-    return CustodialDismissal(
-        id=int(row["id"]),
-        trace_id=int(row["trace_id"]),
-        txid=row["txid"],
-        vout=int(row["vout"]),
-        reasons=list(row.get("reasons") or []),
-        confidence=row.get("confidence") or "likely",
-        service_name=row.get("service_name") or "",
-        note=row.get("note"),
-        created_at=str(row.get("created_at") or ""),
-    )
+        row = await srv.db.create_custodial_dismissal(
+            trace_id,
+            txid,
+            vout,
+            reasons=payload.reasons,
+            confidence=payload.confidence,
+            service_name=payload.service_name,
+            note=payload.note,
+        )
+        return CustodialDismissal(
+            id=int(row["id"]),
+            trace_id=int(row["trace_id"]),
+            txid=row["txid"],
+            vout=int(row["vout"]),
+            reasons=list(row.get("reasons") or []),
+            confidence=row.get("confidence") or "likely",
+            service_name=row.get("service_name") or "",
+            note=row.get("note"),
+            created_at=str(row.get("created_at") or ""),
+        )
 
 
 @router.delete(
@@ -1683,9 +1764,11 @@ async def reset_custodial_suggestion(trace_id: int, txid: str, vout: int) -> Res
     await _get_trace_or_404(trace_id)
     txid = _validate_txid(txid)
     tx = await _require_outpoint(txid, vout)
-    await srv.db.delete_custodial_dismissal(trace_id, txid, vout)
-    await srv.engine.continue_trace(trace_id)
-    return Response(status_code=204)
+    async with tracked(srv.db) as act:
+        await watches.custodial_dismissals(act, srv.db, {'deleted': 'CUSTODY_SUGGESTION_RESET'}, trace_id)
+        await srv.db.delete_custodial_dismissal(trace_id, txid, vout)
+        await srv.engine.continue_trace(trace_id)
+        return Response(status_code=204)
 
 
 @router.get("/api/traces/{trace_id}/custody-bridges", response_model=list[CustodyBridge])
@@ -1724,62 +1807,66 @@ async def confirm_custody_bridge(
 ) -> dict[str, Any]:
     """User explicitly confirms a logical continuation (never exact lineage)."""
     srv = state()
-    await _get_trace_or_404(trace_id)
-    boundary = await srv.db.get_custodial_boundary_by_id(payload.boundary_id)
-    if not boundary or int(boundary["trace_id"]) != trace_id:
-        raise HTTPException(status_code=404, detail="Boundary not found.")
-    destination_txid = _validate_txid(payload.destination_txid)
-    tx = await _require_outpoint(destination_txid, payload.destination_vout)
+    async with tracked(srv.db) as act:
+        await watches.custody_bridges(act, srv.db, {'created': 'CUSTODY_BRIDGE_CONFIRMED'}, trace_id)
+        await _get_trace_or_404(trace_id)
+        boundary = await srv.db.get_custodial_boundary_by_id(payload.boundary_id)
+        if not boundary or int(boundary["trace_id"]) != trace_id:
+            raise HTTPException(status_code=404, detail="Boundary not found.")
+        destination_txid = _validate_txid(payload.destination_txid)
+        tx = await _require_outpoint(destination_txid, payload.destination_vout)
 
-    dest = next((o for o in tx.outputs if o.vout == payload.destination_vout), None)
-    if not dest:
-        raise HTTPException(status_code=400, detail="Destination output not found.")
-    if dest.address and not await srv.db.is_known_address(dest.address):
-        raise HTTPException(
-            status_code=400,
-            detail="Destination is not a known-owned address (add it to the registry first).",
+        dest = next((o for o in tx.outputs if o.vout == payload.destination_vout), None)
+        if not dest:
+            raise HTTPException(status_code=400, detail="Destination output not found.")
+        if dest.address and not await srv.db.is_known_address(dest.address):
+            raise HTTPException(
+                status_code=400,
+                detail="Destination is not a known-owned address (add it to the registry first).",
+            )
+        if dest.address is None:
+            raise HTTPException(
+                status_code=400,
+                detail="Destination output has no address (op_return / custom script).",
+            )
+
+        bridge = await srv.db.create_custody_bridge(
+            trace_id=trace_id,
+            boundary_ids=[int(boundary["id"])],
+            destination_txid=destination_txid,
+            destination_vout=payload.destination_vout,
+            provenance=Provenance.USER_CONFIRMED,
+            confidence_score=payload.confidence,
+            reasons=[],
+            service_name=boundary.get("service_name") or "",
+            note=boundary.get("note"),
         )
-    if dest.address is None:
-        raise HTTPException(
-            status_code=400,
-            detail="Destination output has no address (op_return / custom script).",
+
+        # The user confirmed this withdrawal output belongs to them: persist OWNED
+        # so the walk resumes exact tracing from it.
+        await srv.engine.classify_output(
+            trace_id,
+            destination_txid,
+            payload.destination_vout,
+            "OWNED",
+            classification_source="USER",
+            announce=False,
         )
-
-    bridge = await srv.db.create_custody_bridge(
-        trace_id=trace_id,
-        boundary_ids=[int(boundary["id"])],
-        destination_txid=destination_txid,
-        destination_vout=payload.destination_vout,
-        provenance=Provenance.USER_CONFIRMED,
-        confidence_score=payload.confidence,
-        reasons=[],
-        service_name=boundary.get("service_name") or "",
-        note=boundary.get("note"),
-    )
-
-    # The user confirmed this withdrawal output belongs to them: persist OWNED
-    # so the walk resumes exact tracing from it.
-    await srv.engine.classify_output(
-        trace_id,
-        destination_txid,
-        payload.destination_vout,
-        "OWNED",
-        classification_source="USER",
-        announce=False,
-    )
-    walk = await srv.engine.continue_trace(trace_id)
-    return {"bridge": bridge, "walk": walk}
+        walk = await srv.engine.continue_trace(trace_id)
+        return {"bridge": bridge, "walk": walk}
 
 
 @router.delete("/api/traces/{trace_id}/custody-bridges/{bridge_id}", status_code=204)
 async def delete_custody_bridge(trace_id: int, bridge_id: int) -> Response:
     """Remove a bridge. The Bitcoin trace data stays intact."""
     srv = state()
-    await _get_trace_or_404(trace_id)
-    removed = await srv.db.delete_custody_bridge(bridge_id)
-    if not removed:
-        raise HTTPException(status_code=404, detail="Custody bridge not found.")
-    await srv.engine.continue_trace(trace_id)
-    return Response(status_code=204)
+    async with tracked(srv.db) as act:
+        await watches.custody_bridges(act, srv.db, {'deleted': 'CUSTODY_BRIDGE_REMOVED'}, trace_id)
+        await _get_trace_or_404(trace_id)
+        removed = await srv.db.delete_custody_bridge(bridge_id)
+        if not removed:
+            raise HTTPException(status_code=404, detail="Custody bridge not found.")
+        await srv.engine.continue_trace(trace_id)
+        return Response(status_code=204)
 
 

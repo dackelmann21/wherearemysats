@@ -306,6 +306,9 @@ class AddressScanJob(BaseModel):
     error_summary: Optional[str] = None
     progress: "AddressScanProgress" = Field(default_factory=lambda: AddressScanProgress())
     result: Optional["AddressDiscoveryResult"] = None
+    # FEAT-REUSE-1: reuse status of the addresses shown, only those with
+    # something to show (address -> status). A hint; never read by evaluators.
+    address_reuse: dict[str, dict] = Field(default_factory=dict)
 
 
 class AddressScanStart(BaseModel):
@@ -439,6 +442,9 @@ class TransactionInfo(BaseModel):
     outputs: list[OutputInfo] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list)
     note: Optional[str] = None
+    # FEAT-REUSE-1: reuse status of the addresses shown, only those with
+    # something to show (address -> status). A hint; never read by evaluators.
+    address_reuse: Optional[dict[str, dict]] = None
     unknown_input_count: int = 0
     raw: Optional[Any] = None
     # Whole-transaction topology.
@@ -638,6 +644,9 @@ class TraceSummary(BaseModel):
 
 class FullTrace(BaseModel):
     trace: Trace
+    # FEAT-REUSE-1: reuse status of the addresses shown, only those with
+    # something to show (address -> status). A hint; never read by evaluators.
+    address_reuse: dict[str, dict] = Field(default_factory=dict)
     transactions: list[TransactionInfo] = Field(default_factory=list)
     outpoints: list[OutputInfo] = Field(default_factory=list)
     edges: list[TraceEdge] = Field(default_factory=list)
@@ -734,6 +743,8 @@ class KnownAddress(BaseModel):
     created_at: str
     # REG-1: False = ownership evidence only, never scanned or held.
     key_access: bool = True
+    # FEAT-REUSE-1: reuse status (hint only).
+    reuse: Optional[dict] = None
 
 
 class KnownAddressUpdate(BaseModel):
@@ -1440,6 +1451,9 @@ class ExchangeExitCandidateList(BaseModel):
 
     candidates: list[ExchangeExitCandidate] = Field(default_factory=list)
     load_errors: list[ExchangeExitCandidateLoadError] = Field(default_factory=list)
+    # FEAT-REUSE-1: reuse status of the addresses shown, only those with
+    # something to show (address -> status). A hint; never read by evaluators.
+    address_reuse: dict[str, dict] = Field(default_factory=dict)
 
 
 class ExchangeExitSourceCreate(BaseModel):

@@ -7,6 +7,9 @@ owns a scan. Restart fails interrupted jobs, never adopts or restarts Core work.
 
 import asyncio
 
+from backend import activity_log as activity
+from backend import run_gate
+
 from backend.address_discovery import AddressDiscovery, InvalidAddressError
 from backend.discovery.scan_coordinator import coordinator_for
 from backend.models.schemas import (
@@ -47,20 +50,32 @@ class AddressScanManager:
                 return self._status_for(active)
             if self.coordinator.busy:
                 return self._foreign_status({})
+            # FEAT-LOG-2b: registered before the job row is written, so a clear
+            # of the activity log cannot start in between (ClearInProgress, 409).
+            token = run_gate.enter(run_gate.ADDRESS_SCAN)
+            task = None
             try:
-                core = await self._core_scan_status()
-            except RpcError as exc:
-                if exc.code != -32601 and "blockfilterindex" not in exc.message:
-                    raise
-                core = {"running": False}
-            if core["running"]:
-                return self._foreign_status(core)
-            tip = await self.rpc.get_block_count()
-            job = await self.db.create_address_discovery_job(candidate)
-            job = await self.db.update_address_discovery_job_state(
-                job["id"], AddressScanJobState.RUNNING,
-                progress={"from_height": 0, "to_height": tip})
-            task = asyncio.create_task(self._run_scanblocks_start(job["id"], candidate, tip))
+                try:
+                    core = await self._core_scan_status()
+                except RpcError as exc:
+                    if exc.code != -32601 and "blockfilterindex" not in exc.message:
+                        raise
+                    core = {"running": False}
+                if core["running"]:
+                    return self._foreign_status(core)
+                tip = await self.rpc.get_block_count()
+                job = await self.db.create_address_discovery_job(candidate)
+                job = await self.db.update_address_discovery_job_state(
+                    job["id"], AddressScanJobState.RUNNING,
+                    progress={"from_height": 0, "to_height": tip})
+                await activity.job_started(self.db, "ADDRESS_SCAN_RUN",
+                                           f"Address discovery scan #{job['id']} started", "ADDRESS", candidate,
+                                           {"job_id": job["id"], "to_height": tip})
+                task = asyncio.create_task(self._run_scanblocks_start(job["id"], candidate, tip))
+                task.add_done_callback(lambda _: run_gate.leave(token))
+            finally:
+                if task is None:
+                    run_gate.leave(token)
             self._background_tasks[job["id"]] = task
             task.add_done_callback(lambda _: self._background_tasks.pop(job["id"], None))
             return self._status_for(await self.db.get_address_discovery_job(job["id"]))
@@ -96,7 +111,7 @@ class AddressScanManager:
                 progress = {**(job.get("progress") or {}),
                             "progress": core["progress"], "current_height": core["current_height"]}
                 await self.db.update_address_discovery_job_progress(job_id, progress)
-        return self._job_model(await self.db.get_address_discovery_job(job_id))
+        return await self._with_reuse(self._job_model(await self.db.get_address_discovery_job(job_id)))
 
     async def abort_job(self, job_id):
         job = await self.db.get_address_discovery_job(job_id)
@@ -115,6 +130,9 @@ class AddressScanManager:
                 job["id"], AddressScanJobState.FAILED,
                 error_summary=(_INTERRUPTED_BEFORE_START if job["state"] == AddressScanJobState.QUEUED
                                else _UNREACHABLE_AFTER_RESTART))
+            await activity.job_finished(self.db, "ADDRESS_SCAN_RUN",
+                                        f"Address discovery scan #{job['id']} failed after a restart", False,
+                                        "ADDRESS", job["address"], {"job_id": job["id"]})
         return len(stale)
 
     async def close(self):
@@ -136,6 +154,9 @@ class AddressScanManager:
             else:
                 if not isinstance(result, dict) or result.get("completed") is not True:
                     await self.db.update_address_discovery_job_state(job_id, AddressScanJobState.CANCELLED)
+                    await activity.job_finished(self.db, "ADDRESS_SCAN_RUN",
+                                                f"Address discovery scan #{job_id} cancelled", False,
+                                                "ADDRESS", address, {"job_id": job_id})
                     return
                 outputs = await self.discovery.resolve_from_blocks(address, result.get("relevant_blocks") or [])
                 source = "bitcoin_core_scanblocks"
@@ -143,6 +164,10 @@ class AddressScanManager:
                 job_id, AddressScanJobState.COMPLETE,
                 progress={"from_height": 0, "to_height": tip, "progress": 100, "current_height": tip},
                 result={"address": address, "discovery_source": source, "outputs": self._output_models(outputs)})
+            await activity.job_finished(self.db, "ADDRESS_SCAN_RUN",
+                                        f"Address discovery scan #{job_id} complete: {len(outputs)} outputs "
+                                        f"({source})", True, "ADDRESS", address,
+                                        {"job_id": job_id, "outputs": len(outputs), "source": source})
         except asyncio.CancelledError:
             # Shutdown/lost task does not issue a global Core abort.
             raise
@@ -156,10 +181,20 @@ class AddressScanManager:
             else:
                 message = "Address discovery failed. No completed result is available."
             await self.db.update_address_discovery_job_state(job_id, AddressScanJobState.FAILED, error_summary=message)
+            await activity.job_finished(self.db, "ADDRESS_SCAN_RUN",
+                                        f"Address discovery scan #{job_id} failed: {message}", False,
+                                        "ADDRESS", address, {"job_id": job_id})
 
     @staticmethod
     def _output_models(outputs):
         return [{**o, "outpoint": f"{o['txid']}:{o['vout']}"} for o in outputs]
+
+    async def _with_reuse(self, model):
+        """FEAT-REUSE-1: reuse status of the scanned address (hint only)."""
+        from backend.reuse.model import annotations
+        if model is not None:
+            model.address_reuse = await annotations(self.db, [model.address])
+        return model
 
     def _job_model(self, job):
         result = None

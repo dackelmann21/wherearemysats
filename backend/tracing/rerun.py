@@ -29,6 +29,8 @@ import threading
 from datetime import datetime, timezone
 from typing import Any, Callable
 
+from backend import activity_log as activity
+from backend import run_gate
 from backend.config import Settings
 from backend.models.schemas import TraceMode
 from backend.persistence.database import Database
@@ -96,12 +98,20 @@ class TraceRerunner:
         with self._lock:
             if self._state["state"] == "RUNNING":
                 return None
-            self._state = dict(self.idle_state(), state="RUNNING", total=len(traces), started_at=_now())
-            self._stop.clear()
-            self._thread = threading.Thread(
-                target=self._run_sync, args=(list(traces),), name="trace-rerun", daemon=True
-            )
-            self._thread.start()
+            # FEAT-LOG-2b: not while the activity log is cleared (ClearInProgress, 409).
+            # Everything after enter() is inside the try, so the registration
+            # never outlives a failed start.
+            token = run_gate.enter(run_gate.TRACES_RERUN)
+            try:
+                self._state = dict(self.idle_state(), state="RUNNING", total=len(traces), started_at=_now())
+                self._stop.clear()
+                self._thread = threading.Thread(
+                    target=self._run_sync, args=(list(traces), token), name="trace-rerun", daemon=True
+                )
+                self._thread.start()
+            except BaseException:
+                run_gate.leave(token)
+                raise
             return dict(self._state, failures=[])
 
     def shutdown(self, timeout: float | None = None) -> None:
@@ -128,7 +138,7 @@ class TraceRerunner:
                 s["failed"] += 1
                 s["failures"].append(failure)
 
-    def _run_sync(self, traces: list[tuple[int, str]]) -> None:
+    def _run_sync(self, traces: list[tuple[int, str]], token: int | None = None) -> None:
         try:
             asyncio.run(self._run(traces))
         except Exception as exc:  # pragma: no cover - defensive only
@@ -136,17 +146,35 @@ class TraceRerunner:
             self._update(error=sanitize_error_message(exc))
         finally:
             self._update(state="COMPLETE", finished_at=_now())
+            if token is not None:
+                run_gate.leave(token)
 
     async def _run(self, traces: list[tuple[int, str]]) -> None:
         db = Database(self._db_path)
         await db.connect()
         rpc = self._rpc_factory(self.settings) if self._rpc_factory else ConfiguredBitcoinRPCClient(self.settings)
+        # FEAT-LOG-1: start and end of the run, counts only.
+        await activity.job_started(db, "TRACES_RERUN_ALL_RUN",
+                                   f"Re-run of all traces started ({len(traces)} traces)",
+                                   details={"total": len(traces)})
         try:
             engine = TraceEngine(db, rpc, max_depth=self.settings.max_trace_depth)
             for trace_id, name in traces:
                 if self._stop.is_set():
                     break
                 await self._rerun_one(db, engine, trace_id, name)
+            s = self.state()
+            stopped = self._stop.is_set() and s["processed"] < s["total"]
+            await activity.job_finished(
+                db, "TRACES_RERUN_ALL_RUN",
+                f"Re-run of all traces {'stopped' if stopped else 'complete'}: {s['processed']} of "
+                f"{s['total']} processed, {s['recomputed']} recomputed, {s['changed']} changed, "
+                f"{s['failed']} failed", ok=not stopped and not s["failed"],
+                details={k: s[k] for k in ("total", "processed", "recomputed", "changed", "failed")})
+        except Exception as exc:
+            await activity.job_finished(db, "TRACES_RERUN_ALL_RUN",
+                                        f"Re-run of all traces failed: {sanitize_error_message(exc)}", ok=False)
+            raise
         finally:
             await db.close()
             if self._rpc_factory is None:

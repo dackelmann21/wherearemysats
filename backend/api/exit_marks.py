@@ -16,7 +16,9 @@ from typing import Optional
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from backend import activity_watches as watches
 from backend.acquisitions import exit_marks
+from backend.activity_log import tracked
 from backend.api.http_common import ApiError, body, reply
 from backend.api.runtime import state
 from backend.reporting.read_data import ReadBudgetExceeded
@@ -79,8 +81,10 @@ async def exit_marks_mark(request: Request):
     srv = state()
 
     async def call():
-        payload = await body(request, Outpoints, max_bytes=131072)
-        return reply({"marked": await exit_marks.mark(srv.db, payload.outpoints)})
+        async with tracked(srv.db) as act:
+            await watches.exit_marks(act, srv.db, "EXIT_MARK_SET")
+            payload = await body(request, Outpoints, max_bytes=131072)
+            return reply({"marked": await exit_marks.mark(srv.db, payload.outpoints)})
     return await _run(call)
 
 
@@ -89,8 +93,10 @@ async def exit_marks_unmark(request: Request):
     srv = state()
 
     async def call():
-        payload = await body(request, Outpoints, max_bytes=131072)
-        return reply({"unmarked": await exit_marks.unmark(srv.db, payload.outpoints)})
+        async with tracked(srv.db) as act:
+            await watches.exit_marks(act, srv.db, "EXIT_MARK_REMOVED")
+            payload = await body(request, Outpoints, max_bytes=131072)
+            return reply({"unmarked": await exit_marks.unmark(srv.db, payload.outpoints)})
     return await _run(call)
 
 
@@ -101,9 +107,11 @@ async def exit_marks_spending(request: Request):
     srv = state()
 
     async def call():
-        payload = await body(request, Spending)
-        await exit_marks.set_spending_txid(srv.db, srv.engine, payload.outpoint, payload.spending_txid)
-        return reply({"ok": True})
+        async with tracked(srv.db) as act:
+            await watches.exit_marks(act, srv.db, "EXIT_MARK_SPENDING_SET")
+            payload = await body(request, Spending)
+            await exit_marks.set_spending_txid(srv.db, srv.engine, payload.outpoint, payload.spending_txid)
+            return reply({"ok": True})
     return await _run(call)
 
 
@@ -125,9 +133,11 @@ async def exit_marks_no_exit(request: Request):
     srv = state()
 
     async def call():
-        payload = await body(request, NoExit)
-        if (payload.spending_txid is None) == (payload.outpoint is None):
-            raise ApiError("Give either spending_txid or outpoint.")
-        return reply({"closed": await exit_marks.close_without_exit(
-            srv.db, spending_txid=payload.spending_txid, outpoint=payload.outpoint)})
+        async with tracked(srv.db) as act:
+            await watches.exit_marks(act, srv.db, "EXIT_MARK_NO_EXIT")
+            payload = await body(request, NoExit)
+            if (payload.spending_txid is None) == (payload.outpoint is None):
+                raise ApiError("Give either spending_txid or outpoint.")
+            return reply({"closed": await exit_marks.close_without_exit(
+                srv.db, spending_txid=payload.spending_txid, outpoint=payload.outpoint)})
     return await _run(call)

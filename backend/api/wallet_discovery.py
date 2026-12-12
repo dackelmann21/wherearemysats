@@ -2,10 +2,23 @@
 
 from fastapi import APIRouter, Request
 
+from backend import activity_watches as watches
+from backend.activity_log import bulk_summary, detail_note as activity_detail, tracked
 from backend.api.http_common import ApiError, body, reply, same_origin_ok
 from backend.discovery.service import DiscoveryConfig
 from backend.discovery.wallet_scan import SessionError
 from backend.models.schemas import WalletScanRequest, WalletScanConfirmation
+
+
+def _import_summary(added):
+    """One DISCOVERY_IMPORTED entry with the wallet name and counts (no key)."""
+    wallets = sorted({fields.get("wallet_name") or "" for _ref, fields in added.before.values()})
+    name = ", ".join(w for w in wallets if w) or "wallet"
+    return bulk_summary(
+        "DISCOVERY_IMPORTED", "WALLET",
+        f"Wallet discovery imported into {name}: "
+        + watches.count_text(added.total, "new address", "new addresses") + activity_detail(added),
+        {"new_addresses": added.total}, name)
 
 
 def create_wallet_discovery_router(manager):
@@ -34,7 +47,16 @@ def create_wallet_discovery_router(manager):
     async def commit(handle: str, request: Request):
         try:
             payload = await body(request, WalletScanConfirmation)
-            return reply(await manager().commit(handle, payload.revision))
+            db = manager().db
+            async with tracked(db) as act:
+                since = await watches.max_id(db, "known_addresses")
+                added = await watches.known_addresses(act, db, {"created": "ADDRESS_ADDED"}, "id > ?", (since,))
+                # A repeated confirmation of a committed session changes nothing.
+                repeated = getattr(manager().sessions.get(handle), "state", None) == "COMMITTED"
+                view = await manager().commit(handle, payload.revision)
+                if not repeated:
+                    act.summary(lambda scope: _import_summary(added))
+            return reply(view)
         except (ApiError, SessionError) as exc:
             return reply({"detail": str(exc)}, exc.status)
 
