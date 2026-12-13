@@ -21,7 +21,7 @@ Log in to the server and paste this block:
 curl -fsSL https://get.docker.com | sudo sh
 
 # 2. Download WAMS, check the checksum and unpack it into ~/wherearemysats
-VERSION=0.23.0
+VERSION=0.24.1
 BASE=https://github.com/dackelmann21/wherearemysats/releases/download/v$VERSION
 mkdir -p ~/wherearemysats && cd ~/wherearemysats
 curl -fsSLO $BASE/wams-public-$VERSION.tar.gz
@@ -44,7 +44,7 @@ curl -fsS --retry 12 --retry-delay 5 --retry-all-errors http://127.0.0.1:8080/he
 `sha256sum -c` must print `OK`; otherwise nothing is unpacked and you should not use
 the download.
 
-**Expected result of step 5:** `{"status":"ok","app":"wherearemysats","version":"0.23.0","db_connected":true}`.
+**Expected result of step 5:** `{"status":"ok","app":"wherearemysats","version":"0.24.1","db_connected":true}`.
 The first start takes a few seconds (the container shows `health: starting` in
 `sudo docker ps`); the check retries for about a minute. Lines like
 `curl: (7) Failed to connect`, "Connection reset by peer" or "connection refused"
@@ -73,33 +73,44 @@ yourself, use this instead of step 2 of the Quick install. Step 1 (Docker) stays
 same; installing Docker and building the image still need internet access on the server.
 
 1. On the [Releases page](https://github.com/dackelmann21/wherearemysats/releases),
-   download both files of the version: `wams-public-0.23.0.tar.gz` and
-   `wams-public-0.23.0.tar.gz.sha256`.
+   download both files of the version: `wams-public-0.24.1.tar.gz` and
+   `wams-public-0.24.1.tar.gz.sha256`.
 2. Optional, before copying: check the checksum on your computer. On Windows
    (PowerShell, in the download folder):
 
    ```powershell
-   Get-FileHash .\wams-public-0.23.0.tar.gz -Algorithm SHA256
+   Get-FileHash .\wams-public-0.24.1.tar.gz -Algorithm SHA256
    ```
 
    The printed hash must match the first word in the `.sha256` file (the case of the
-   letters does not matter). On Linux run `sha256sum -c wams-public-0.23.0.tar.gz.sha256`,
-   on macOS `shasum -a 256 -c wams-public-0.23.0.tar.gz.sha256`; both must print `OK`.
-3. Copy both files to your home directory on the server. On Windows (PowerShell; `scp`
-   is included since Windows 10), Linux or macOS, in the download folder:
+   letters does not matter). On Linux run `sha256sum -c wams-public-0.24.1.tar.gz.sha256`,
+   on macOS `shasum -a 256 -c wams-public-0.24.1.tar.gz.sha256`; both must print `OK`.
+3. Copy both files to your home directory on the server. Run this **on your own
+   computer**, in the download folder. Set `WAMS_USER` (your Linux user on the server) and
+   `VM_IP` (the server's address in your home network) between the quotes first.
+
+   On Linux or macOS:
 
    ```bash
-   scp wams-public-0.23.0.tar.gz wams-public-0.23.0.tar.gz.sha256 <user>@<vm-ip>:~
+   WAMS_USER=""
+   VM_IP=""
+   scp wams-public-0.24.1.tar.gz wams-public-0.24.1.tar.gz.sha256 "${WAMS_USER:?is empty}@${VM_IP:?is empty}:"
    ```
 
-   Replace `<user>` (your Linux user on the server) and `<vm-ip>` (the server's address
-   in your home network) **including the angle brackets**. A graphical tool such as
-   WinSCP works as well.
+   On Windows (PowerShell; `scp` is included since Windows 10):
+
+   ```powershell
+   $WAMS_USER = ""
+   $VM_IP = ""
+   scp wams-public-0.24.1.tar.gz wams-public-0.24.1.tar.gz.sha256 "${WAMS_USER}@${VM_IP}:"
+   ```
+
+   A graphical tool such as WinSCP works as well.
 4. On the server, move the files into the installation directory, check the checksum
    and unpack:
 
    ```bash
-   VERSION=0.23.0
+   VERSION=0.24.1
    mkdir -p ~/wherearemysats && cd ~/wherearemysats
    mv ~/wams-public-$VERSION.tar.gz* .
    sha256sum -c wams-public-$VERSION.tar.gz.sha256 && tar -xzf wams-public-$VERSION.tar.gz --strip-components=1
@@ -112,42 +123,23 @@ from inside `~/wherearemysats`.
 
 ## Update
 
-Read the [release notes](docs/releases/) of the new version first and make a backup
-([Backup and restore](#backup-and-restore)). Then repeat step 2 of the Quick install
-with the new version number, rebuild and check:
-
-```bash
-VERSION=0.23.0        # set the new version here
-BASE=https://github.com/dackelmann21/wherearemysats/releases/download/v$VERSION
-cd ~/wherearemysats
-curl -fsSLO $BASE/wams-public-$VERSION.tar.gz
-curl -fsSLO $BASE/wams-public-$VERSION.tar.gz.sha256
-sha256sum -c wams-public-$VERSION.tar.gz.sha256 && tar -xzf wams-public-$VERSION.tar.gz --strip-components=1
-sudo docker compose -p wherearemysats up -d --build
-curl -fsS --retry 12 --retry-delay 5 --retry-all-errors http://127.0.0.1:8080/health; echo
-```
-
-If you download manually, replace the two `curl -fsSLO` lines with the
-[Manual download](#manual-download-alternative-to-step-2) steps 1 to 3 and the `mv` line
-of its step 4.
-
-Your `.env` and your data stay as they are; they are not part of the archive.
-`/health` shows the new version. Reload the browser page with Ctrl+F5. More details:
-[Update details](#update-details).
+Read the [release notes](docs/releases/) of every version in between, back up the database,
+then follow the step-by-step guide in [UPGRADE.md](UPGRADE.md). It also covers problems
+after an update and going back to the previous version.
 
 ## Advanced
 
-Everything below is optional or for special cases. Commands in this part use
-placeholders in angle brackets, e.g. `<vm-ip>`: replace them **including the brackets**
-with your own value before you run the command, and do not paste real values into
-public issues.
+Everything below is optional or for special cases. Where a block starts with an empty
+variable such as `VM_IP=""`, set your own value between the quotes before you run it.
+Elsewhere this part uses placeholders in angle brackets, e.g. `<vm-ip>`: replace them
+**including the brackets**. Do not paste real values into public issues.
 
 | Placeholder | Meaning |
 |---|---|
-| `<user>` | Linux user on the WAMS server (with `sudo`) |
-| `<vm-ip>` | address of the WAMS server in your home network |
+| `<user>`, `WAMS_USER` | Linux user on the WAMS server (with `sudo`) |
+| `<vm-ip>`, `VM_IP` | address of the WAMS server in your home network |
 | `<pc-ip>` | address of the computer you open WAMS from |
-| `<lan-cidr>` | your home network in CIDR form, e.g. `192.0.2.0/24` |
+| `<lan-cidr>`, `LAN_CIDR` | your home network in CIDR form, e.g. `192.0.2.0/24` |
 
 All commands run on the WAMS server unless a step says otherwise. Docker commands use
 `sudo`; this guide does not add your user to the `docker` group, because membership
@@ -198,11 +190,13 @@ Docker must start at boot (`enabled`); WAMS needs no systemd unit of its own.
 
 Hardening for the server. WAMS works without it.
 
-If the Ubuntu installer did not create one, add a user with `sudo` (at the console):
+If the Ubuntu installer did not create one, add a user with `sudo` (at the console of
+the server). Set the new user name in the first line:
 
 ```bash
-sudo adduser <user>
-sudo usermod -aG sudo <user>
+WAMS_USER=""
+sudo adduser "${WAMS_USER:?is empty}" &&
+sudo usermod -aG sudo "$WAMS_USER"
 ```
 
 Install the SSH server (often already present on Ubuntu Server):
@@ -213,20 +207,31 @@ sudo apt-get install -y openssh-server
 sudo systemctl enable --now ssh
 ```
 
-**Key login, from your own computer** (Linux or macOS):
+**Key login: run this on your own computer, not on the server** (Linux or macOS). Set the
+first two lines:
 
 ```bash
-ls ~/.ssh/id_ed25519.pub 2>/dev/null || ssh-keygen -t ed25519
-ssh-copy-id <user>@<vm-ip>
-ssh <user>@<vm-ip> 'whoami; sudo -v && echo "sudo ok"'
+WAMS_USER=""
+VM_IP=""
+TARGET="${WAMS_USER:?is empty}@${VM_IP:?is empty}" &&
+{ ls ~/.ssh/id_ed25519.pub 2>/dev/null || ssh-keygen -t ed25519; } &&
+ssh-copy-id "$TARGET" &&
+ssh -t "$TARGET" 'whoami; sudo -v && echo "sudo ok"'
 ```
 
-On **Windows** (PowerShell; `ssh` and `ssh-keygen` are built in, `ssh-copy-id` is not):
+On **Windows** (PowerShell; `ssh` and `ssh-keygen` are built in, `ssh-copy-id` is not). Set
+the first two lines:
 
 ```powershell
-ssh-keygen -t ed25519
-type $env:USERPROFILE\.ssh\id_ed25519.pub | ssh <user>@<vm-ip> "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
-ssh <user>@<vm-ip> "whoami; sudo -v && echo sudo-ok"
+$WAMS_USER = ""
+$VM_IP = ""
+if ($WAMS_USER -and $VM_IP) {
+  ssh-keygen -t ed25519
+  type $env:USERPROFILE\.ssh\id_ed25519.pub | ssh "${WAMS_USER}@${VM_IP}" "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
+  ssh -t "${WAMS_USER}@${VM_IP}" "whoami; sudo -v && echo sudo-ok"
+} else {
+  echo "Nothing was done. Set WAMS_USER and VM_IP in the first two lines and paste the block again."
+}
 ```
 
 After key login works you can disable password login on the server. Keep the current
@@ -237,16 +242,40 @@ echo 'PasswordAuthentication no' | sudo tee /etc/ssh/sshd_config.d/10-nopassword
 sudo systemctl reload ssh
 ```
 
-**Host firewall:** allow SSH only from your home network:
+**Host firewall:** allow SSH only from your home network. Set `LAN_CIDR` in the first line
+to your home network, e.g. `LAN_CIDR="192.0.2.0/24"`
+(`ip route show scope link` on the server lists its networks):
 
 ```bash
-sudo apt-get install -y ufw
-sudo ufw default deny incoming
-sudo ufw default allow outgoing
-sudo ufw allow from <lan-cidr> to any port 22 proto tcp
-sudo ufw enable
-sudo ufw status verbose
+LAN_CIDR=""
+if ! command -v python3 > /dev/null; then
+  echo "ufw was not changed. python3 is missing, install it with: sudo apt-get install -y python3"
+elif python3 -c '
+import ipaddress, os, sys
+cidr, client = sys.argv[1], os.environ.get("SSH_CLIENT", "").split()
+try:
+    net = ipaddress.ip_network(cidr if "/" in cidr else "")
+except ValueError:
+    sys.exit(f"LAN_CIDR \"{cidr}\" is not a network like 192.0.2.0/24")
+if client and ipaddress.ip_address(client[0]) not in net:
+    sys.exit(f"your SSH client {client[0]} is not in LAN_CIDR {cidr}")
+' "$LAN_CIDR"; then
+  sudo apt-get install -y ufw &&
+  sudo ufw allow from "$LAN_CIDR" to any port 22 proto tcp &&
+  sudo ufw default deny incoming &&
+  sudo ufw default allow outgoing &&
+  sudo ufw enable &&
+  sudo ufw status verbose ||
+  echo "Stopped: the last command failed. Check the state with: sudo ufw status verbose"
+else
+  echo "ufw was not changed. Correct LAN_CIDR in the first line and paste the block again."
+fi
 ```
+
+The block enables ufw only after it has checked `LAN_CIDR` and added the SSH rule. If you are
+connected with SSH, your own address must be in that network; otherwise you would lock
+yourself out. If your SSH server does not use port 22, change the port in the block first.
+If `ufw enable` asks for confirmation, answer with `y`.
 
 **ufw does not protect ports published by Docker.** Docker inserts its own packet
 filter rules that are evaluated before ufw, so ufw neither blocks nor allows the WAMS
@@ -264,11 +293,11 @@ stay with the archive.
 sudo apt-get install -y git
 git clone https://github.com/dackelmann21/wherearemysats.git ~/wherearemysats
 cd ~/wherearemysats
-git checkout v0.23.0              # a release tag, not an arbitrary branch state
+git checkout v0.24.1              # a release tag, not an arbitrary branch state
 ```
 
-Then continue with step 3. To update: `git fetch --tags && git checkout v<new-version>`,
-then `up -d --build` as in [Update](#update).
+Then continue with step 3. To update, follow [UPGRADE.md](UPGRADE.md); step 2 there names
+the Git commands.
 
 Which version is unpacked or checked out:
 
@@ -437,30 +466,6 @@ if you later move or rename the directory. The container uses the restart policy
 `unless-stopped`: it comes back after a reboot of the server **unless you stopped it
 by hand** (`docker compose stop`). After a manual stop, start it again with `up -d`.
 
-### Update details
-
-- Releases that change the database schema say so in their release notes. Let running
-  scans and imports finish before you update.
-- **Database migrations run automatically at start.** They are forward-only and keep
-  existing data. WAMS starts only if the database ends at exactly the schema version
-  the program expects; otherwise it stops with `schema version mismatch` and does not
-  change the database. This also happens when you start an **older** WAMS on a
-  database that a newer version already migrated. A downgrade after a schema change is
-  therefore only possible by restoring the backup made before the update.
-- **Updating from a version before 0.19.3 with access from your home network?** Since
-  0.19.3 the web port is published only on `127.0.0.1` unless `.env` sets
-  `WAMS_BIND_ADDRESS`. Create `.env` as in step 3 of the Quick install; otherwise the
-  browser on another computer reports "connection refused" after the update.
-- Unpack with your normal umask (usually `022`). Under a restrictive umask such as
-  `077` the extracted files are readable only by you, and the container user cannot
-  read the sources copied into the image.
-- Unpacking over the directory does not delete files that a new version removed. For a
-  clean tree, unpack into a new empty directory instead, copy `.env` over
-  (`cp -p ~/wherearemysats/.env <new-directory>/`), and keep using
-  `-p wherearemysats`; the data belongs to the project name, not to the directory.
-- You can delete old `wams-public-*.tar.gz` files in `~/wherearemysats` after a
-  successful update.
-
 ### Backup and restore
 
 The database contains your complete history: addresses, wallet names, labels, notes,
@@ -476,24 +481,37 @@ Use both:
 2. **Database copy while WAMS keeps running**, made with SQLite's backup API from a
    helper container that mounts the data volume read-only.
 
+Since 0.24.0, WAMS also copies the database itself before an update changes the database
+schema (`backups/` in the data volume, last 3 kept); this does not replace your own backup.
+See [UPGRADE.md](UPGRADE.md).
+
 #### Database copy
+
+WAMS must be running for this.
 
 ```bash
 cd ~/wherearemysats
 VOL=wherearemysats_lineage-data
-sudo docker volume inspect "$VOL" > /dev/null && echo "volume found"
 install -d -m 700 ~/wams-backups
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
-sudo docker run --name wams-backup --user 10001:10001 -v "$VOL":/data:ro wherearemysats:local \
-  python -c "import sqlite3; s=sqlite3.connect('file:/data/lineage.db?mode=ro', uri=True); d=sqlite3.connect('/tmp/lineage-backup.db'); s.backup(d); d.execute('PRAGMA journal_mode=DELETE'); print('integrity', d.execute('PRAGMA integrity_check').fetchone()[0], 'schema', d.execute('PRAGMA user_version').fetchone()[0]); d.close(); s.close()"
-sudo docker cp wams-backup:/tmp/lineage-backup.db ~/wams-backups/lineage-$STAMP.db
+sudo docker rm wams-backup 2>/dev/null
+if sudo docker volume inspect "$VOL" > /dev/null &&
+  sudo docker run --name wams-backup --user 10001:10001 -v "$VOL":/data:ro wherearemysats:local \
+    python -c "import sqlite3, sys; s=sqlite3.connect('file:/data/lineage.db?mode=ro', uri=True); d=sqlite3.connect('/tmp/lineage-backup.db'); s.backup(d); d.execute('PRAGMA journal_mode=DELETE'); r=d.execute('PRAGMA integrity_check').fetchone()[0]; print('integrity', r, 'schema', d.execute('PRAGMA user_version').fetchone()[0]); d.close(); s.close(); sys.exit(0 if r=='ok' else 1)" &&
+  sudo docker cp wams-backup:/tmp/lineage-backup.db ~/wams-backups/lineage-$STAMP.db &&
+  sudo chown "$(id -u):$(id -g)" ~/wams-backups/lineage-$STAMP.db &&
+  chmod 600 ~/wams-backups/lineage-$STAMP.db
+then
+  ls -l ~/wams-backups/lineage-$STAMP.db
+else
+  sudo rm -f ~/wams-backups/lineage-$STAMP.db
+  echo "BACKUP FAILED: no backup was stored."
+fi
 sudo docker rm wams-backup
-sudo chown "$(id -u):$(id -g)" ~/wams-backups/lineage-$STAMP.db
-chmod 600 ~/wams-backups/lineage-$STAMP.db
 ```
 
-Expected output: `integrity ok schema <n>`. If a previous run failed, remove the
-leftover helper first with `sudo docker rm wams-backup`. The copy contains the
+Expected output: `integrity ok schema <n>` and one file listed. With `BACKUP FAILED` no
+file was stored; the message above it names the cause. The copy contains the
 database only, not the Node Settings; after a restore on a new server, enter the node
 connection again. Move the copy to encrypted storage.
 
@@ -502,13 +520,16 @@ connection again. Move the copy to encrypted storage.
 Restore replaces the current database. The current files are kept next to it with the
 suffix `.pre-restore-<time>`. A backup from an **older** schema is migrated forward at
 start; a backup from a **newer** schema than the installed WAMS is refused
-([Update details](#update-details)).
+([UPGRADE.md](UPGRADE.md#good-to-know)).
+
+Set the name of your backup file in the first line (`ls ~/wams-backups` lists them):
 
 ```bash
+FILE=lineage-20270101T120000Z.db     # your file name
 cd ~/wherearemysats
 sudo docker compose -p wherearemysats stop -t 660 bitcoin-lineage
 STAGE=$(sudo mktemp -d)
-sudo install -o 10001 -g 10001 -m 600 ~/wams-backups/lineage-<stamp>.db "$STAGE/lineage.db"
+sudo install -o 10001 -g 10001 -m 600 ~/wams-backups/"$FILE" "$STAGE/lineage.db"
 sudo chown 10001:10001 "$STAGE"
 sudo docker compose -p wherearemysats run --rm --no-deps -T -v "$STAGE:/restore:ro" bitcoin-lineage python - <<'PY'
 import os, shutil, sqlite3, time
@@ -569,7 +590,8 @@ Settings. Allow the new server's address on the node ([NODE_SETUP.md](NODE_SETUP
 | `up` fails with "port is already allocated" / "address already in use" | Another service uses 8080 (`sudo ss -ltnp` lists listening ports). Set `WAMS_HTTP_PORT` in `.env` and run `up -d`; use the new port in all URLs. |
 | `up` fails with "cannot assign requested address" | `WAMS_BIND_ADDRESS` is not an address of this server (e.g. the address of your PC). Use `0.0.0.0` or the server's own address ([Configuration file `.env`](#configuration-file-env)). |
 | Not reachable from another computer ("connection refused"), e.g. after an update from a version before 0.19.3 | `.env` with `WAMS_BIND_ADDRESS` is missing. Check with `sudo docker ps`: the column PORTS shows `127.0.0.1:8080->8080/tcp` (only this server) or `0.0.0.0:8080->8080/tcp` (all addresses). Create `.env` as in step 3 of the Quick install and run `up -d`, or use the SSH tunnel. |
-| Container restarts repeatedly; log shows `schema version mismatch` | The database is from a newer WAMS version. Install that version again or restore a matching backup. |
+| Container restarts repeatedly; log shows `schema version mismatch` | The database is from a newer WAMS version. Install that version again or go back as described in [UPGRADE.md](UPGRADE.md#going-back-to-the-previous-version). |
+| Container restarts repeatedly; log shows `pre-migration backup failed, database not migrated` | WAMS could not back up the database before an update, usually because the disk is full. The database is unchanged. See [UPGRADE.md](UPGRADE.md#the-automatic-backup-failed). |
 | WAMS shows an empty installation after an update | Compose was started with another project name, so a new empty volume was created. Stop it and start again with `-p wherearemysats`. Do not delete any volume. `sudo docker volume ls` lists them. |
 | WAMS did not come back after a reboot | It was stopped by hand before. Run `sudo docker compose -p wherearemysats up -d`. Check `systemctl is-enabled docker`. |
 

@@ -27,11 +27,18 @@ below.
 This is the default without `.env`. `compose.yaml` publishes WAMS on `127.0.0.1` of the
 host only (`WAMS_BIND_ADDRESS=127.0.0.1`). Nothing in your LAN can reach it. To use it
 after the Quick install, delete the line `WAMS_BIND_ADDRESS=0.0.0.0` from `.env` and run
-`sudo docker compose -p wherearemysats up -d`. From your computer:
+`sudo docker compose -p wherearemysats up -d`.
+
+**Run this on your own computer, not on the server.** Set `WAMS_USER` (your Linux user on
+the server) and `VM_IP` (the server's address in your home network) between the quotes first:
 
 ```bash
-ssh -N -L 8080:127.0.0.1:8080 <user>@<vm-ip>
+WAMS_USER=""
+VM_IP=""
+ssh -N -L 8080:127.0.0.1:8080 "${WAMS_USER:?is empty}@${VM_IP:?is empty}"
 ```
+
+The command prints nothing and keeps running while the tunnel is open; stop it with Ctrl+C.
 
 Then open <http://127.0.0.1:8080>. Access is limited to people with an SSH login on
 the host. A VPN to the host works the same way.
@@ -57,19 +64,57 @@ router.
 **Docker bypasses ufw.** Docker inserts its own packet filter rules for published
 ports, and they are evaluated before ufw's rules. `ufw deny 8080` or a missing
 `ufw allow` rule has **no effect** on the WAMS port. To limit access to your own
-subnet, add a rule to Docker's `DOCKER-USER` chain (example, adjust the port if you
-changed `WAMS_HTTP_PORT`):
+subnet, add a rule to Docker's `DOCKER-USER` chain.
+
+**When you need this rule:** only if `WAMS_BIND_ADDRESS` in `.env` is `0.0.0.0` (as set by
+the Quick install) or an address of the server in your network. With the default
+`127.0.0.1` (variants A and C) no other device reaches the port, and you do not need it.
+
+Run the block on the WAMS server. Set `LAN_CIDR` in the first line to your home network,
+e.g. `LAN_CIDR="192.0.2.0/24"` (`ip route show scope link` lists the server's networks).
+To allow **only one computer**, use its address with `/32`, e.g. `192.0.2.10/32`. Change
+the second line if you changed `WAMS_HTTP_PORT` in `.env`:
 
 ```bash
-sudo iptables -I DOCKER-USER -p tcp -m conntrack --ctdir ORIGINAL --ctorigdstport 8080 ! --ctorigsrc <lan-cidr> -j DROP
-sudo iptables -L DOCKER-USER -n -v
+LAN_CIDR=""
+WAMS_HTTP_PORT=8080
+if ! command -v python3 > /dev/null; then
+  echo "iptables was not changed. python3 is missing, install it with: sudo apt-get install -y python3"
+elif ! python3 -c '
+import ipaddress, os, sys
+cidr, client = sys.argv[1], os.environ.get("SSH_CLIENT", "").split()
+try:
+    net = ipaddress.ip_network(cidr if "/" in cidr else "")
+except ValueError:
+    sys.exit(f"LAN_CIDR \"{cidr}\" is not a network like 192.0.2.0/24")
+if client and ipaddress.ip_address(client[0]) not in net:
+    sys.exit(f"your SSH client {client[0]} is not in LAN_CIDR {cidr}")
+' "$LAN_CIDR"; then
+  echo "iptables was not changed. Correct LAN_CIDR in the first line and paste the block again."
+elif sudo iptables -C DOCKER-USER -p tcp -m conntrack --ctdir ORIGINAL --ctorigdstport "$WAMS_HTTP_PORT" ! --ctorigsrc "$LAN_CIDR" -j DROP 2> /dev/null; then
+  echo "iptables was not changed. The rule is already set."
+elif sudo iptables -S DOCKER-USER | grep -e "--ctorigdstport $WAMS_HTTP_PORT "; then
+  echo "iptables was not changed. The rule above already limits port $WAMS_HTTP_PORT. Remove it first, then paste the block again."
+else
+  sudo iptables -I DOCKER-USER -p tcp -m conntrack --ctdir ORIGINAL --ctorigdstport "$WAMS_HTTP_PORT" ! --ctorigsrc "$LAN_CIDR" -j DROP &&
+  echo "Rule added." &&
+  sudo iptables -L DOCKER-USER -n -v ||
+  echo "Stopped: the last command failed. Is Docker running? Check the rules with: sudo iptables -S DOCKER-USER"
+fi
 ```
 
-This drops connections to host port 8080 from outside `<lan-cidr>`. To allow **only one
-computer**, use its address as `<pc-ip>/32` instead of `<lan-cidr>`. The rule is not
-persistent: re-apply it after each reboot (e.g. with a small systemd unit that runs
-after `docker.service`) or use your firewall tool's `DOCKER-USER` support. Verify the
-result from an allowed device and from a device outside the subnet (e.g. guest Wi-Fi):
+This drops connections to the WAMS port from outside `LAN_CIDR`; connections from inside
+are never interrupted. If you are connected with SSH, your own address must be in
+`LAN_CIDR`; otherwise you could no longer open WAMS from that computer. To allow one
+computer only, therefore run the block from that computer or at the server's console.
+
+To change the network later, remove the old rule first: `sudo iptables -S DOCKER-USER`
+prints it as `-A DOCKER-USER …`; run `sudo iptables` with that line and `-D` instead of
+`-A`. Two rules for different networks would lock out both.
+
+The rule is not persistent: re-apply it after each reboot (e.g. with a small systemd unit
+that runs after `docker.service`) or use your firewall tool's `DOCKER-USER` support. Verify
+the result from an allowed device and from a device outside the subnet (e.g. guest Wi-Fi):
 the first must reach WAMS, the second must not.
 
 ### Variant C: reverse proxy with login
@@ -160,6 +205,12 @@ wams.example {
   that still contain the removed entries.
 - **Address reuse checks.** For addresses you check on the node, the database holds the
   number of receiving transactions and the block height of the check.
+- **Automatic backups before an update.** Before an update changes the database schema, WAMS
+  copies the database to `backups/` in the data volume (`pre-migration-….db`, directory mode
+  0700, files 0600, owner UID 10001; the last 3 are kept, see [UPGRADE.md](UPGRADE.md)). Each
+  copy contains everything listed above as it was before that update, including activity log
+  entries you later removed with "Clear log…" and records you later deleted. They are not
+  encrypted: protect them like wallet data.
 - **Backups and VM snapshots contain all of this, including the RPC password.** Store
   them encrypted and never in Git, chat tools or issue trackers. See
   [INSTALL.md, Backup and restore](INSTALL.md#backup-and-restore).

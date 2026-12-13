@@ -11,7 +11,8 @@ Bitcoin Core node, keeps everything in a local SQLite database, and never holds
 private keys.
 
 **Status: beta.** The main workflow works, but expect rough edges and changes between
-releases. Read the release notes before every update and keep backups.
+releases. Read the release notes before every update and keep backups
+([UPGRADE.md](UPGRADE.md)).
 
 ## What WAMS does
 
@@ -87,7 +88,8 @@ and follow the **Getting started** checklist on the Dashboard.
 
 | Document | Content |
 |---|---|
-| [INSTALL.md](INSTALL.md) | Quick install, update, advanced setup, backup and restore, troubleshooting |
+| [INSTALL.md](INSTALL.md) | Quick install, advanced setup, backup and restore, troubleshooting |
+| [UPGRADE.md](UPGRADE.md) | Updating to a new release, problems after an update, going back |
 | [NODE_SETUP.md](NODE_SETUP.md) | Bitcoin Core requirements and RPC access, Umbrel, Start9 |
 | [SECURITY.md](SECURITY.md) | Security model, access variants, reporting a vulnerability |
 | [SIGNET.md](SIGNET.md) | Trying WAMS on signet |

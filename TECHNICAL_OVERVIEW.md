@@ -22,7 +22,13 @@ kept in memory.
   acquisitions, exits and wallet observations, lives in one SQLite file in the
   `lineage-data` volume together with the saved node settings. The schema is upgraded
   by forward-only migrations when a new version starts; the database is never
-  downgraded, so back it up before every update.
+  downgraded, so back it up before every update ([UPGRADE.md](UPGRADE.md)).
+- **Start sequence.** WAMS opens the database and compares its schema version with the one
+  the program expects. Same version: it starts. Older: it first copies the database to
+  `backups/` in the data volume, checks the copy (`integrity_check`), and only then runs the
+  migrations; if the copy fails, WAMS stops and the database stays unchanged. Newer: WAMS
+  stops with `schema version mismatch`. A new installation needs no copy. The last 3 copies
+  are kept.
 - **Browser UI.** A plain JavaScript single-page application without build step and
   without third-party scripts, served from the container. It talks only to the WAMS
   API on the same origin. Interactive API documentation is available at `/docs`.

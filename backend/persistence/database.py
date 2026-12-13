@@ -7,6 +7,7 @@ The database lives on a persistent volume (REQ 25 / REQ 41).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -26,6 +27,7 @@ from backend.models.schemas import (
     Trace,
     TraceEdge,
 )
+from backend.persistence import pre_migration_backup as _backup
 from backend.persistence.migrations import acquisition_migration as _migration_v19
 from backend.persistence.migrations import inventory as _migration_v20
 from backend.persistence.migrations import no_acquisition as _migration_v21
@@ -765,11 +767,15 @@ class Database:
         path = self.path
         self.db = await _SharedConnection(lambda: sqlite3.connect(path), 64)
         self.db.row_factory = aiosqlite.Row
-        await self.db.execute("PRAGMA journal_mode=WAL;")
-        await self.db.execute("PRAGMA foreign_keys=ON;")
-        await self.db.execute("PRAGMA busy_timeout=5000;")
         try:
+            # FEAT-BACKUP-1: before the first statement that changes the file.
+            backup = await self._backup_before_migration()
+            await self.db.execute("PRAGMA journal_mode=WAL;")
+            await self.db.execute("PRAGMA foreign_keys=ON;")
+            await self.db.execute("PRAGMA busy_timeout=5000;")
             await self._migrate()
+            if backup is not None:
+                await self._backup_finished(backup)
         except BaseException:
             # Fail closed: a database whose migrations did not complete (or
             # did not land on _SCHEMA_VERSION) is not left open for use.
@@ -826,6 +832,44 @@ class Database:
             raise
         finally:
             await writer.close()
+
+    async def _backup_before_migration(self) -> Optional[_backup.Backup]:
+        """Back up an existing database with an older schema (FEAT-BACKUP-1).
+
+        Raises ``PreMigrationBackupError`` when the backup fails: the caller
+        then closes the database without migrating it."""
+        cursor = await self.db.execute("PRAGMA user_version;")
+        current = int((await cursor.fetchone())[0])
+        if current >= _SCHEMA_VERSION:
+            return None
+        cursor = await self.db.execute("SELECT COUNT(*) FROM sqlite_master;")
+        if (await cursor.fetchone())[0] == 0:
+            return None  # new installation
+        if _backup.skip_requested():
+            logger.warning(
+                "%s is set: migrating the database (schema %d → %d) without an automatic backup",
+                _backup.SKIP_ENV, current, _SCHEMA_VERSION)
+            return None
+        try:
+            return await asyncio.to_thread(_backup.create, self.path, current, _SCHEMA_VERSION)
+        except _backup.PreMigrationBackupError as exc:
+            logger.error("%s", exc)
+            raise
+
+    async def _backup_finished(self, backup: _backup.Backup) -> None:
+        """After the successful migration: retention and activity log entry."""
+        await asyncio.to_thread(_backup.prune, backup)
+        cursor = await self.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'activity_log'")
+        if await cursor.fetchone() is None:
+            return
+        await _activity.safe_write(self.db, _activity.Entry(
+            _activity.JOB, "PRE_MIGRATION_BACKUP",
+            f"Database backed up before the update: {backup.relative} "
+            f"(schema {backup.old} → {backup.new})",
+            new_value={"file": backup.path.name, "schema_from": backup.old,
+                       "schema_to": backup.new},
+            result=_activity.OK))
 
     async def _migrate(self) -> None:
         async with self.db.executescript(_SCHEMA):
