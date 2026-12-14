@@ -21,7 +21,7 @@ Log in to the server and paste this block:
 curl -fsSL https://get.docker.com | sudo sh
 
 # 2. Download WAMS, check the checksum and unpack it into ~/wherearemysats
-VERSION=0.24.1
+VERSION=0.26.0
 BASE=https://github.com/dackelmann21/wherearemysats/releases/download/v$VERSION
 mkdir -p ~/wherearemysats && cd ~/wherearemysats
 curl -fsSLO $BASE/wams-public-$VERSION.tar.gz
@@ -44,7 +44,7 @@ curl -fsS --retry 12 --retry-delay 5 --retry-all-errors http://127.0.0.1:8080/he
 `sha256sum -c` must print `OK`; otherwise nothing is unpacked and you should not use
 the download.
 
-**Expected result of step 5:** `{"status":"ok","app":"wherearemysats","version":"0.24.1","db_connected":true}`.
+**Expected result of step 5:** `{"status":"ok","app":"wherearemysats","version":"0.26.0","db_connected":true}`.
 The first start takes a few seconds (the container shows `health: starting` in
 `sudo docker ps`); the check retries for about a minute. Lines like
 `curl: (7) Failed to connect`, "Connection reset by peer" or "connection refused"
@@ -73,18 +73,18 @@ yourself, use this instead of step 2 of the Quick install. Step 1 (Docker) stays
 same; installing Docker and building the image still need internet access on the server.
 
 1. On the [Releases page](https://github.com/dackelmann21/wherearemysats/releases),
-   download both files of the version: `wams-public-0.24.1.tar.gz` and
-   `wams-public-0.24.1.tar.gz.sha256`.
+   download both files of the version: `wams-public-0.26.0.tar.gz` and
+   `wams-public-0.26.0.tar.gz.sha256`.
 2. Optional, before copying: check the checksum on your computer. On Windows
    (PowerShell, in the download folder):
 
    ```powershell
-   Get-FileHash .\wams-public-0.24.1.tar.gz -Algorithm SHA256
+   Get-FileHash .\wams-public-0.26.0.tar.gz -Algorithm SHA256
    ```
 
    The printed hash must match the first word in the `.sha256` file (the case of the
-   letters does not matter). On Linux run `sha256sum -c wams-public-0.24.1.tar.gz.sha256`,
-   on macOS `shasum -a 256 -c wams-public-0.24.1.tar.gz.sha256`; both must print `OK`.
+   letters does not matter). On Linux run `sha256sum -c wams-public-0.26.0.tar.gz.sha256`,
+   on macOS `shasum -a 256 -c wams-public-0.26.0.tar.gz.sha256`; both must print `OK`.
 3. Copy both files to your home directory on the server. Run this **on your own
    computer**, in the download folder. Set `WAMS_USER` (your Linux user on the server) and
    `VM_IP` (the server's address in your home network) between the quotes first.
@@ -94,7 +94,7 @@ same; installing Docker and building the image still need internet access on the
    ```bash
    WAMS_USER=""
    VM_IP=""
-   scp wams-public-0.24.1.tar.gz wams-public-0.24.1.tar.gz.sha256 "${WAMS_USER:?is empty}@${VM_IP:?is empty}:"
+   scp wams-public-0.26.0.tar.gz wams-public-0.26.0.tar.gz.sha256 "${WAMS_USER:?is empty}@${VM_IP:?is empty}:"
    ```
 
    On Windows (PowerShell; `scp` is included since Windows 10):
@@ -102,7 +102,7 @@ same; installing Docker and building the image still need internet access on the
    ```powershell
    $WAMS_USER = ""
    $VM_IP = ""
-   scp wams-public-0.24.1.tar.gz wams-public-0.24.1.tar.gz.sha256 "${WAMS_USER}@${VM_IP}:"
+   scp wams-public-0.26.0.tar.gz wams-public-0.26.0.tar.gz.sha256 "${WAMS_USER}@${VM_IP}:"
    ```
 
    A graphical tool such as WinSCP works as well.
@@ -110,7 +110,7 @@ same; installing Docker and building the image still need internet access on the
    and unpack:
 
    ```bash
-   VERSION=0.24.1
+   VERSION=0.26.0
    mkdir -p ~/wherearemysats && cd ~/wherearemysats
    mv ~/wams-public-$VERSION.tar.gz* .
    sha256sum -c wams-public-$VERSION.tar.gz.sha256 && tar -xzf wams-public-$VERSION.tar.gz --strip-components=1
@@ -293,7 +293,7 @@ stay with the archive.
 sudo apt-get install -y git
 git clone https://github.com/dackelmann21/wherearemysats.git ~/wherearemysats
 cd ~/wherearemysats
-git checkout v0.24.1              # a release tag, not an arbitrary branch state
+git checkout v0.26.0              # a release tag, not an arbitrary branch state
 ```
 
 Then continue with step 3. To update, follow [UPGRADE.md](UPGRADE.md); step 2 there names

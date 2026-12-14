@@ -227,6 +227,7 @@ window.ExitMarks = (function () {
     root = el; data = null; confirmations = null; onChange = (options && options.onChange) || null;
     root.innerHTML = '<h3>Exit marks</h3><p class="hint">Mark UTXOs you plan to sell, select exactly these coins in your wallet, and ' +
       'after the next recheck confirm the Exit. WAMS does not detect exchange addresses; an Exit is recorded only when you confirm it.</p>' +
+      '<p><a class="btn small" id="exit-marks-plan" href="/#plan-exit">Plan exit for an amount…</a></p>' +
       '<div id="exit-marks-message" aria-live="polite"></div><div id="exit-marks-body"></div>';
     draw();
     load();

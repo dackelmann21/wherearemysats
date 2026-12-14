@@ -1,7 +1,7 @@
 // Application shell: view routing, node pill, detail modals.
 window.App = (function () {
 
-  const views = { reports: "view-reports", start: "view-start", traces: "view-traces", inventory: "view-inventory", acquisitions: "view-acquisitions", registry: "view-registry", status: "view-status", "node-settings": "view-node-settings", trace: "view-trace", activity: "view-activity", reused: "view-reused" };
+  const views = { reports: "view-reports", start: "view-start", traces: "view-traces", inventory: "view-inventory", acquisitions: "view-acquisitions", registry: "view-registry", status: "view-status", "node-settings": "view-node-settings", trace: "view-trace", activity: "view-activity", reused: "view-reused", "plan-exit": "view-plan-exit" };
   const reportViews = ['dashboard', 'current-wallet'];
 
   function showView(name, arg, routed) {
@@ -32,6 +32,7 @@ window.App = (function () {
     if (window.ProvenancePage) window.ProvenancePage.stop();
     if (window.ReportsPage) window.ReportsPage.stop();
     if (window.ReusePage) window.ReusePage.stop();
+    if (window.PlanExitPage) window.PlanExitPage.stop();
 
     Object.keys(views).forEach(function (k) {
       document.getElementById(views[k]).classList.toggle("hidden", k !== name);
@@ -52,6 +53,7 @@ window.App = (function () {
     if (name === "traces") window.TracesPage.render(el);
     if (name === "acquisitions") window.ProvenancePage.render(el, new URLSearchParams(location.hash.split('?')[1] || ''), requested);
     if (name === "inventory") window.InventoryPage.render(el);
+    if (name === "plan-exit") window.PlanExitPage.render(el);
     if (name === "registry") window.RegistryPage.render(el);
     if (name === "status") window.StatusPage.render(el);
     if (name === "node-settings") window.NodeSettingsPage.render(el);

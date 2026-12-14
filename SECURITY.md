@@ -221,7 +221,7 @@ wams.example {
 
 - No network connections except to your Bitcoin Core node and, only if you configure
   `ELECTRS_URL`, your own Electrs server. No telemetry, no update check, no external
-  blockchain or price API.
+  blockchain or price API; a BTC price for planning an exit is entered by hand.
 - No wallet RPC, no signing, no broadcasting.
 - No storage of seeds, private keys or extended public keys (only the finite address
   reserve described above).

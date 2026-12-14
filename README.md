@@ -32,6 +32,12 @@ releases. Read the release notes before every update and keep backups
   mark the ones you want to sell, select exactly these coins in your own wallet, and
   after the next recheck confirm the exit. WAMS does not detect exchange addresses: a
   spend is recorded as an exit only when you confirm it.
+- **Plan an exit.** Enter the amount you want to sell, in BTC, sats, EUR or USD; WAMS proposes whole UTXOs, oldest
+  origin first, whose exit descends only from documented acquisitions, and shows how far
+  their sum is from the amount. Untick what you want to keep, then copy the `TXID:VOUT`
+  list into the coin control of your wallet. WAMS calculates no fees: if you send without
+  change, the network fee is deducted from the amount. For EUR and USD you enter the BTC
+  price by hand; WAMS has no price feed.
 - **Origins without a purchase.** Coins that entered self-custody without an
   acquisition record (for example a payout or a gift) can be documented as
   "No acquisition (verified)" with a note.
@@ -45,8 +51,8 @@ releases. Read the release notes before every update and keep backups
 
 ## What WAMS is not
 
-- **Not a tax report and not tax or legal advice.** WAMS records no prices, no gains
-  and no holding periods. An exit means "left self-custody to an exchange", not
+- **Not a tax report and not tax or legal advice.** WAMS records no purchase or
+  sale prices, no gains and no holding periods. An exit means "left self-custody to an exchange", not
   "sold". Ask a qualified advisor how to use its output.
 - **Not a proof of ownership.** WAMS shows on-chain connections and what you recorded.
   Whether an address is yours is your own statement; WAMS cannot verify it.

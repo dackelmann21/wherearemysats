@@ -72,6 +72,14 @@ window.API = (function () {
     exitMarkSpending: (payload) => request("/api/exit-marks/spending", "POST", payload),
     exitMarkConfirmations: () => request("/api/exit-marks/confirmations"),
     exitMarkNoExit: (payload) => request("/api/exit-marks/no-exit", "POST", payload),
+    // Exit planner (FEAT-COIN-1), read-only.
+    exitPlannerOptions: () => request("/api/exit-planner"),
+    exitPlannerSelection: (payload) => request("/api/exit-planner/selection", "POST", payload),
+    exitPlannerSuggest: (payload) => request("/api/exit-planner/suggest", "POST", payload),
+    // BTC price entered by hand (FEAT-COIN-2); the server never fetches one.
+    btcPrices: () => request("/api/btc-price"),
+    setBtcPrice: (payload) => request("/api/btc-price", "PUT", payload),
+    convertFiat: (payload) => request("/api/btc-price/convert", "POST", payload),
     provenance: (query, signal, saved, wallet) => request(saved ? '/api/reports/workspace?part=provenance&' + query.replace(/^\?/, '') + (wallet ? '&wallet=' + encodeURIComponent(wallet) : '') : '/api/provenance' + query, 'GET', undefined, signal),
     provenanceCsv: (query) => csvDownload('/api/provenance/export.csv' + query),
     provenanceAnchor: (txid, vout) => request('/api/provenance/anchors/' + encodeURIComponent(txid) + '/' + encodeURIComponent(vout)),

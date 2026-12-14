@@ -4,7 +4,7 @@ How to update an existing WAMS installation to a new release. For a fresh
 installation see [INSTALL.md](INSTALL.md).
 
 All commands run on the WAMS server, in a terminal as your normal user (with `sudo`).
-The examples update to **0.24.1**; for another version change the `VERSION=` line.
+The examples update to **0.26.0**; for another version change the `VERSION=` line.
 
 ## Before you start
 
@@ -66,7 +66,7 @@ same disk; the manual backup above stays the recommended way.
 ## Step 2: Update
 
 ```bash
-VERSION=0.24.1        # the new version
+VERSION=0.26.0        # the new version
 BASE=https://github.com/dackelmann21/wherearemysats/releases/download/v$VERSION
 cd ~/wherearemysats
 curl -fsSLO $BASE/wams-public-$VERSION.tar.gz
@@ -166,10 +166,10 @@ program plus a backup from before the update**, and changes made after the updat
 If no release in between changed the schema (see the release notes), the old program works
 with the current database and you need no backup.
 
-1. Unpack the old version again and build it (replace `0.23.0` with your old version):
+1. Unpack the old version again and build it (replace `0.24.1` with your old version):
 
    ```bash
-   OLD=0.23.0
+   OLD=0.24.1
    cd ~/wherearemysats
    sha256sum -c wams-public-$OLD.tar.gz.sha256 && tar -xzf wams-public-$OLD.tar.gz --strip-components=1
    grep '^APP_VERSION' backend/version.py      # must show the old version
@@ -230,9 +230,9 @@ with the current database and you need no backup.
 - **Migrations run automatically at start**, only go forward and keep existing data. WAMS
   starts only if the database ends at exactly the schema version the program expects;
   otherwise it stops with `schema version mismatch`.
-- **When the first automatic backup appears:** 0.24.1 has the same schema as 0.23.0. Coming
-  from 0.23.0, the first automatic backup is made by the next release that changes the
-  schema; coming from an older version, already by the update to 0.24.1.
+- **When the first automatic backup appears:** 0.26.0 has the same schema as 0.23.0,
+  0.24.1, 0.25.0 and 0.25.1. Coming from one of them, the first automatic backup is made by the next release that changes the
+  schema; coming from an older version, already by the update to 0.26.0.
 - **Skipping versions is fine.** You can go straight from an old version to the newest;
   the migrations of all versions in between run one after another at the first start.
   Read all release notes in between (see "Before you start").

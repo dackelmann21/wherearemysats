@@ -118,6 +118,45 @@ can see these future addresses.
    to another wallet of yours. The acquisition then shows "Partly exited", "Fully
    exited" or "Not held, no exit".
 
+### Plan exit: UTXOs for an amount
+
+**Wallet Setup → Plan exit** (also linked from "Exit marks") answers the question before step 2:
+which UTXOs fit the amount you want to sell? It only reads; nothing is stored until you turn a
+proposal into exit marks.
+
+- **Whole UTXOs, no change.** Two proposals are shown, "Just above" and "Just below" the
+  amount, each with sum and deviation. WAMS calculates no fees: if you send whole UTXOs
+  without change, the network fee is deducted from the amount.
+- **Clean UTXOs first.** Only UTXOs of class `ACQUISITION` are proposed. If they do not reach the
+  amount, WAMS shows what is missing and offers to fill up with `MIXED` UTXOs; these rows are
+  marked, and the resulting class is shown. The class is the one the exit marks show for the
+  same UTXOs. It describes the documented origins and says nothing about how an exchange reacts.
+- **Oldest origin first.** The order is "Origin from" (the newest origin of a UTXO), then
+  `TXID:VOUT`. The oldest UTXOs are taken up to the one that would exceed the amount; after
+  that, younger ones that still fit are added, and the last one is exchanged when another one
+  comes closer. The same input always gives the same proposal.
+- **Tick and untick.** Every UTXO of a proposal has a checkbox; at first all are ticked. Sum,
+  deviation, class and origins follow the ticked UTXOs, and copying, CSV and the exit mark use
+  exactly these. The class is calculated by the server for this selection, not derived from the
+  rows. A selection below the amount is allowed; WAMS only says by how much. A new proposal
+  starts with everything ticked.
+- **Amount in EUR or USD.** WAMS has no price feed and never asks an external service: you enter
+  the BTC price by hand and save it, one per currency, with the time of entering it. After
+  24 hours WAMS suggests to check it. The amount is converted into whole sats (rounded half
+  up) and planned like an amount in sats. Sum and deviation are also shown in the currency, as
+  an "estimate at entered price". A proposal keeps the price it was planned with; its CSV has
+  three more columns (currency, price, time of the price). Exit marks and exits store no
+  fiat value.
+- **Number format.** For EUR, USD and the price, point and comma both work as decimal separator
+  (at most two decimals), and space, point or comma as thousands separator: `1500`, `1500,50`,
+  `1.500,50`, `1,500.50`, `1 500,50`. One point or comma followed by exactly three digits
+  (`1.234`) could mean two numbers; WAMS rejects it instead of guessing.
+- **Never proposed:** UTXOs with unresolved origins, with origins only outside an acquisition,
+  unconfirmed ones, ones in an open exit mark, and ones the last recheck did not confirm as
+  unspent. WAMS shows how many were left out and why.
+- **Basis is the last recheck**, not a new query to the node. Its time is shown; after one hour
+  WAMS suggests "Recheck saved addresses".
+
 Long operations (node scans, large imports, reports over many records) run in the
 background inside the container; the UI polls for progress. WAMS is built for one
 operator at a time.
@@ -179,4 +218,4 @@ is not filled in.
 - **Mainnet wallet features.** Address import, wallet discovery and inventory work with
   mainnet keys and addresses; signet is useful for trying the flow
   ([SIGNET.md](SIGNET.md)).
-- **Not a tax report.** No prices, no gains, no holding periods; an exit is not a sale.
+- **Not a tax report.** No purchase or sale prices, no gains, no holding periods; an exit is not a sale.

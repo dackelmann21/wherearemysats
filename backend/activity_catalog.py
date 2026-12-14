@@ -75,6 +75,7 @@ ROUTE_ACTIONS: dict[str, tuple[str, ...]] = {
     "PATCH /api/provenance/anchors/{txid}/{vout}": ("ANCHOR_NOTE_UPDATED",),
     # Settings
     "PUT /api/node-settings": ("NODE_SETTINGS_SAVED",),
+    "PUT /api/btc-price": ("BTC_PRICE_SET",),
     # Address reuse (FEAT-REUSE-1)
     "POST /api/addresses/reuse/check": ("REUSE_CHECK_ADDRESS",),
     "POST /api/addresses/reuse/check-own": ("REUSE_CHECK_RUN",),
@@ -89,6 +90,8 @@ EXCEPTIONS: dict[str, str] = {
         "Read-only candidate list for the Exit editor (POST only because of the request body).",
     "POST /api/analyze":
         "Read-only lookup of a transaction; caches blockchain facts only, no user data.",
+    "POST /api/btc-price/convert":
+        "Read-only conversion of a fiat amount at the stored price (POST only because of the request body).",
     "POST /api/discovery/plan":
         "Read-only derivation plan; the key is used in memory only.",
     "POST /api/discovery/preview":
@@ -98,6 +101,10 @@ EXCEPTIONS: dict[str, str] = {
     "DELETE /api/discovery/sessions/{handle}":
         "Discards an in-memory review; a scan still running writes its own end entry "
         "(WALLET_DISCOVERY_RUN, cancelled).",
+    "POST /api/exit-planner/selection":
+        "Read-only sum and class of selected UTXOs (POST only because of the request body).",
+    "POST /api/exit-planner/suggest":
+        "Read-only UTXO proposal for an amount (POST only because of the request body).",
     "POST /api/exports":
         "Read-only export job in memory (temporary file); exports are not data changes.",
     "DELETE /api/exports/{handle}":

@@ -388,6 +388,13 @@ app.include_router(inventory_router)
 from backend.api.exit_marks import router as exit_marks_router  # noqa: E402
 app.include_router(exit_marks_router)
 
+from backend.api.exit_planner import router as exit_planner_router  # noqa: E402
+app.include_router(exit_planner_router)
+
+# BTC price entered by hand (FEAT-COIN-2)
+from backend.api.btc_price import router as btc_price_router  # noqa: E402
+app.include_router(btc_price_router)
+
 
 from backend.api.provenance import create_provenance_router
 app.include_router(create_provenance_router(lambda: (db, engine), documentation_coverage_endpoint, _check_sensitive))

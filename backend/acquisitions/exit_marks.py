@@ -134,7 +134,7 @@ async def unmark(db, outpoints):
 
 
 
-async def _evidence(db, engine, inputs_by_key):
+async def input_evidence(db, engine, inputs_by_key):
     """Per-input and merged evidence from the evaluator behind
     ``exit_provenance_rows`` (same call as the Exit editor, FX-1)."""
     import asyncio
@@ -153,7 +153,7 @@ async def _evidence(db, engine, inputs_by_key):
         raise ReadBudgetExceeded("Exit mark provenance budget exceeded; retry.") from exc
 
 
-def _anchors(evidence):
+def lineage_fields(evidence):
     return dict(provenance_class=evidence.provenance_class,
                 anchor_acquisition_ids=sorted(evidence.acquisitions),
                 no_acquisition_anchor_outpoints=[f"{k[0]}:{k[1]}" for k in sorted(evidence.no_acquisition_anchors)])
@@ -163,7 +163,7 @@ PREVIEW_NOTE = ("Class an Exit of exactly these UTXOs would have, read from thei
                 "documented origins only; it is no assessment and no recommendation.")
 
 
-async def _origin_spans(db, evidences):
+async def origin_spans(db, evidences):
     """Origin date span per evidence (FIX-ORIGIN-1 point 6), the same rule as the
     inventory column "Origin from": block times of the anchor outputs; unknown for
     an UNRESOLVED lineage or an anchor without a cached block time."""
@@ -196,13 +196,13 @@ async def overview(db, engine):
               for name, group in (("preview", active), ("spent", spent)) if group}
     preview = None
     if groups:
-        per_input, per_exit = await _evidence(db, engine, groups)
-        spans = await _origin_spans(db, per_input)
+        per_input, per_exit = await input_evidence(db, engine, groups)
+        spans = await origin_spans(db, per_input)
         for m in active + spent:
             key = (m["txid"], m["vout"])
-            m.update(_anchors(per_input[key]), **spans[key])
+            m.update(lineage_fields(per_input[key]), **spans[key])
     if keys:
-        preview = dict(_anchors(per_exit["preview"]), utxo_count=len(keys), note=PREVIEW_NOTE)
+        preview = dict(lineage_fields(per_exit["preview"]), utxo_count=len(keys), note=PREVIEW_NOTE)
     return {"marks": marks, **open_counts(marks),
             "marked_count": len(active),
             "marked_total_sats": sum(int(m["amount_sats"] or 0) for m in active),
